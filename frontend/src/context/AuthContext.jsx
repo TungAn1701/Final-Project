@@ -78,22 +78,24 @@ export const AuthProvider = ({ children }) => {
     setLoading(true);
     try {
       const data = await authApi.login(username, password, role);
+      const resolvedRole = data.role ? data.role.toUpperCase() : role;
       const userObj = {
         username: data.username || username,
-        role: data.role ? data.role.toUpperCase() : role,
+        role: resolvedRole,
         displayName:
-          role === ROLES.CLINICIAN
+          data.displayName ||
+          (resolvedRole === ROLES.CLINICIAN
             ? `BS. ${username}`
-            : role === ROLES.TECHNICIAN
+            : resolvedRole === ROLES.TECHNICIAN
             ? `KTV. ${username}`
-            : `Bệnh nhân: ${username}`,
+            : `Bệnh nhân: ${username}`),
         department:
-          role === ROLES.CLINICIAN
+          resolvedRole === ROLES.CLINICIAN
             ? 'Bác sĩ Chỉnh hình'
-            : role === ROLES.TECHNICIAN
+            : resolvedRole === ROLES.TECHNICIAN
             ? 'Kỹ thuật viên Thiết bị'
             : 'Khách hàng',
-        customerId: role === ROLES.CUSTOMER ? 'CUST-8801' : null,
+        customerId: data.customerId || (resolvedRole === ROLES.CUSTOMER ? 'CUST-8801' : null),
       };
 
       setToken(data.accessToken);
@@ -103,12 +105,50 @@ export const AuthProvider = ({ children }) => {
       return { success: true, user: userObj };
     } catch (err) {
       console.error('Lỗi xác thực đăng nhập API:', err);
+      const serverMsg = err.response?.data?.message;
       const errMsg =
-        err.response?.status === 401
+        serverMsg ||
+        (err.response?.status === 401
           ? 'Tên đăng nhập hoặc mật khẩu không chính xác.'
+          : err.response?.status === 403
+          ? 'Tài khoản này không thuộc vai trò đã chọn.'
           : err.response?.status === 400
           ? 'Yêu cầu đăng nhập không hợp lệ.'
-          : 'Không thể kết nối đến máy chủ Gateway (Port 8000). Vui lòng thử lại hoặc dùng chế độ Demo.';
+          : 'Không thể kết nối đến máy chủ xác thực. Vui lòng thử lại.');
+      return { success: false, error: errMsg };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Patient Account Activation / Sign-up (Model 1: requires matching Phone Number or Patient ID)
+  const registerPatient = async (identifier, username, password) => {
+    setLoading(true);
+    try {
+      const data = await authApi.registerPatient(identifier, username, password);
+      const userObj = {
+        username: data.username || username,
+        role: ROLES.CUSTOMER,
+        displayName: data.displayName || `Bệnh nhân: ${username}`,
+        department: 'Khách hàng',
+        customerId: data.customerId || 'CUST-8801',
+      };
+
+      setToken(data.accessToken);
+      setUser(userObj);
+      localStorage.setItem('insole_access_token', data.accessToken);
+      localStorage.setItem('insole_user', JSON.stringify(userObj));
+      return { success: true, user: userObj };
+    } catch (err) {
+      console.error('Lỗi kích hoạt tài khoản bệnh nhân:', err);
+      const serverMsg = err.response?.data?.message;
+      const errMsg =
+        serverMsg ||
+        (err.response?.status === 404
+          ? 'Không tìm thấy hồ sơ bệnh nhân với Số điện thoại hoặc Mã bệnh nhân này. Vui lòng liên hệ Bác sĩ/KTV.'
+          : err.response?.status === 409
+          ? 'Tên đăng nhập hoặc hồ sơ bệnh nhân này đã được kích hoạt.'
+          : 'Không thể kích hoạt tài khoản. Vui lòng kiểm tra lại thông tin.');
       return { success: false, error: errMsg };
     } finally {
       setLoading(false);
@@ -159,6 +199,7 @@ export const AuthProvider = ({ children }) => {
         loading,
         gatewayStatus,
         login,
+        registerPatient,
         loginAsDemo,
         logout,
         hasRole,

@@ -1,50 +1,80 @@
-import React from 'react';
-import { NavLink } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   Users,
   Footprints,
-  Activity,
   UserCheck,
-  Server,
-  Database,
-  Check,
-  XCircle,
-  Shield,
-  Radio,
-  User
 } from 'lucide-react';
 
-export const Sidebar = () => {
-  const { user, isCustomer, isClinician, isTechnician } = useAuth();
+export const Sidebar = ({ isOpen = false, onClose }) => {
+  const { isCustomer } = useAuth();
+  const location = useLocation();
+
+  // Auto-close mobile drawer on route change
+  useEffect(() => {
+    if (isOpen && onClose) {
+      onClose();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
+
+  // Close mobile drawer on Escape
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && onClose) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   const navClass = ({ isActive }) =>
-    `flex items-center space-x-3 px-3 py-2 rounded-md text-sm font-medium transition ${
+    `flex items-center space-x-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition min-h-[42px] ${
       isActive
-        ? 'bg-slate-900 text-white shadow-xs'
-        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+        ? 'bg-cyan-700 text-white shadow-xs font-semibold'
+        : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
     }`;
 
-  return (
-    <aside className="w-64 bg-white border-r border-slate-200 min-h-[calc(100vh-4rem)] flex flex-col justify-between p-4 shrink-0">
+  const sidebarContent = (
+    <aside
+      aria-label="Điều hướng chính"
+      className="w-64 bg-white border-r border-slate-200 min-h-[calc(100dvh-4rem)] flex flex-col justify-between p-4 shrink-0"
+    >
       <div>
         {/* Navigation Section */}
-        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider px-3 mb-2">
+        <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 mb-2">
           {isCustomer ? 'Cổng Thông Tin Bệnh Nhân' : 'Chức Năng Lâm Sàng'}
         </div>
 
-        <nav className="space-y-1">
+        <nav className="space-y-1.5" aria-label="Menu chức năng">
           {/* Clinician / Technician Menu */}
           {!isCustomer && (
             <>
               <NavLink to="/patients" className={navClass}>
-                <Users className="w-4 h-4 text-slate-500" />
-                <span>Hồ Sơ Bệnh Nhân</span>
+                {({ isActive }) => (
+                  <>
+                    <Users
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-200' : 'text-slate-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span>Hồ Sơ Bệnh Nhân</span>
+                  </>
+                )}
               </NavLink>
 
               <NavLink to="/sessions" className={navClass}>
-                <Footprints className="w-4 h-4 text-slate-500" />
-                <span>Phiên Đo Dáng Đi</span>
+                {({ isActive }) => (
+                  <>
+                    <Footprints
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-200' : 'text-slate-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span>Phiên Đo Dáng Đi</span>
+                  </>
+                )}
               </NavLink>
             </>
           )}
@@ -52,102 +82,50 @@ export const Sidebar = () => {
           {/* Customer / Patient Menu */}
           {isCustomer && (
             <NavLink to="/my-profile" className={navClass}>
-              <UserCheck className="w-4 h-4 text-slate-500" />
-              <span>Hồ Sơ & Lịch Sử Đo</span>
+              {({ isActive }) => (
+                <>
+                  <UserCheck
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-200' : 'text-slate-500'}`}
+                    aria-hidden="true"
+                  />
+                  <span>Hồ Sơ & Lịch Sử Đo</span>
+                </>
+              )}
             </NavLink>
           )}
         </nav>
-
-        {/* Role Permissions Card */}
-        <div className="mt-8 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-          <div className="font-semibold text-slate-800 flex items-center justify-between mb-2 pb-1.5 border-b border-slate-200/80">
-            <span className="flex items-center">
-              {isClinician && <Shield className="w-3.5 h-3.5 text-emerald-600 mr-1.5" />}
-              {isTechnician && <Radio className="w-3.5 h-3.5 text-sky-600 mr-1.5" />}
-              {isCustomer && <User className="w-3.5 h-3.5 text-purple-600 mr-1.5" />}
-              <span>Quyền Hạn Thao Tác</span>
-            </span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 bg-white rounded border border-slate-200 font-bold text-slate-700">
-              {user?.role}
-            </span>
-          </div>
-
-          <ul className="space-y-1.5 text-slate-600 text-[11px] leading-relaxed">
-            {isClinician && (
-              <>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Toàn quyền Thêm / Sửa / Xóa bệnh nhân</span>
-                </li>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Bắt đầu phiên đo & chẩn đoán dáng đi</span>
-                </li>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Chỉ định thông số kê toa lót giày</span>
-                </li>
-              </>
-            )}
-
-            {isTechnician && (
-              <>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Xem danh sách & thêm mới hồ sơ</span>
-                </li>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Vận hành thu thập cảm biến FSR 50Hz</span>
-                </li>
-                <li className="flex items-start text-rose-600 font-medium">
-                  <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Không có quyền xóa bệnh án (Ẩn nút xóa)</span>
-                </li>
-              </>
-            )}
-
-            {isCustomer && (
-              <>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Xem thông số áp lực bàn chân cá nhân</span>
-                </li>
-                <li className="flex items-start">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Theo dõi kết quả tiến triển dáng đi</span>
-                </li>
-                <li className="flex items-start text-rose-600 font-medium">
-                  <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mr-1.5 mt-0.5" />
-                  <span>Chỉ xem hồ sơ của mình (Không truy cập BN khác)</span>
-                </li>
-              </>
-            )}
-          </ul>
-        </div>
       </div>
 
-      {/* Backend Microservice Architecture Footer Info */}
-      <div className="pt-4 border-t border-slate-200 text-[11px] text-slate-500 space-y-1.5">
-        <div className="flex items-center justify-between">
-          <span className="flex items-center text-slate-600">
-            <Server className="w-3 h-3 mr-1 text-slate-400" /> Gateway:
-          </span>
-          <span className="font-mono text-slate-700">Port 8000</span>
-        </div>
-        <div className="flex items-center justify-between">
-          <span className="flex items-center text-slate-600">
-            <Database className="w-3 h-3 mr-1 text-slate-400" /> Khách hàng DB:
-          </span>
-          <span className="font-mono text-slate-700">Port 8082</span>
-        </div>
-        <div className="flex items-center justify-between">
-          <span className="flex items-center text-slate-600">
-            <Activity className="w-3 h-3 mr-1 text-slate-400" /> FSR Ingest WS:
-          </span>
-          <span className="font-mono text-slate-700">Port 8081</span>
+      {/* Clinical Support Footer */}
+      <div className="pt-4 border-t border-slate-200 text-xs text-slate-600">
+        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div className="font-semibold text-slate-800 text-[11px]">
+            Đơn Vị Chỉnh Hình & Y Sinh
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+            Hỗ trợ chuyên môn & theo dõi lót giày y khoa cá nhân hóa
+          </div>
         </div>
       </div>
     </aside>
+  );
+
+  return (
+    <>
+      {/* Desktop Persistent Sidebar */}
+      <div className="hidden lg:block">{sidebarContent}</div>
+
+      {/* Mobile Drawer Sidebar */}
+      {isOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex" role="dialog" aria-modal="true" aria-label="Menu điều hướng">
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
+            onClick={onClose}
+            aria-hidden="true"
+          />
+          <div className="relative z-50 flex">{sidebarContent}</div>
+        </div>
+      )}
+    </>
   );
 };

@@ -11,6 +11,16 @@ export const authApi = {
     return response.data;
   },
 
+  // Patient Account Activation / Sign-up (Model 1): POST /api/v1/auth/register-patient
+  registerPatient: async (identifier, username, password) => {
+    const response = await axiosClient.post('/auth/register-patient', {
+      identifier,
+      username,
+      password,
+    });
+    return response.data;
+  },
+
   // Validate token: GET /api/v1/auth/validate
   validateToken: async (token) => {
     const response = await axiosClient.get(`/auth/validate?token=${token}`);

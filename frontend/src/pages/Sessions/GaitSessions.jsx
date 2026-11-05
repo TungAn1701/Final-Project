@@ -3,16 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { sessionApi } from '../../api/sessionApi';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import {
-  Footprints,
-  Radio,
-  CheckCircle2,
-  Clock,
   Search,
-  Filter,
-  User,
   ExternalLink,
-  Eye,
-  RefreshCw
+  X
 } from 'lucide-react';
 
 const FALLBACK_SESSIONS = [
@@ -101,58 +94,105 @@ export const GaitSessions = () => {
     return matchesFilter && matchesSearch;
   });
 
+  const totalSteps = sessions.reduce((acc, s) => acc + (s.stepCount || 0), 0);
+  const completedCount = sessions.filter((s) => s.status === 'COMPLETED').length;
+
   return (
     <div className="space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2 border-b border-slate-200">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-slate-200">
         <div>
-          <div className="flex items-center space-x-2">
-            <Footprints className="w-5 h-5 text-slate-700" />
+          <div className="flex items-center space-x-2.5">
             <h2 className="text-xl font-bold text-slate-900 tracking-tight">
               Giám Sát & Quản Lý Phiên Đo Dáng Đi
             </h2>
-            <span className="text-xs font-mono font-semibold px-2 py-0.5 bg-slate-200 text-slate-800 rounded">
+            <span className="text-xs font-mono font-semibold px-2.5 py-0.5 bg-cyan-50 text-cyan-800 border border-cyan-200 rounded-full tabular-nums">
               {sessions.length} Phiên
             </span>
           </div>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-600 mt-1">
             Theo dõi luồng cảm biến FSR 50Hz, phân tích chu kỳ tiếp xúc gót và lực phản hồi bàn chân
           </p>
         </div>
 
         <button
+          type="button"
           onClick={fetchSessions}
           disabled={loading}
-          className="inline-flex items-center px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-medium rounded-md hover:bg-slate-50 transition shadow-xs self-start sm:self-auto"
+          className="inline-flex items-center px-3.5 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50 transition shadow-2xs self-start sm:self-auto min-h-[38px]"
         >
-          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
-          Làm Mới
+          {loading ? 'Đang tải...' : 'Làm Mới'}
         </button>
       </div>
 
+      {/* Telemetry Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+            Tổng Phiên Thu Thập
+          </span>
+          <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-0.5 block">
+            {sessions.length}
+          </span>
+        </div>
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+            Tổng Bước Chân Đã Phân Tích
+          </span>
+          <span className="text-2xl font-bold text-cyan-700 font-mono tabular-nums mt-0.5 block">
+            {totalSteps} <span className="text-xs font-sans font-medium text-slate-500">bước</span>
+          </span>
+        </div>
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+            Đã Hoàn Tất Chuẩn Hóa
+          </span>
+          <span className="text-2xl font-bold text-emerald-700 font-mono tabular-nums mt-0.5 block">
+            {completedCount} / {sessions.length}
+          </span>
+        </div>
+      </div>
+
       {/* Toolbar */}
-      <div className="bg-white p-3.5 rounded-lg border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+      <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
         <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search
+            className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
           <input
-            type="text"
+            type="search"
+            aria-label="Tìm kiếm phiên đo dáng đi"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Tìm theo Mã phiên, Bệnh nhân, MAC BLE..."
-            className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded-md focus:ring-1 focus:ring-slate-900 outline-hidden"
+            className="w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-600 focus:border-cyan-600 text-slate-900"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Xóa từ khóa tìm kiếm"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Filter Tabs */}
-        <div className="flex items-center space-x-1.5 self-stretch sm:self-auto">
-          <Filter className="w-3.5 h-3.5 text-slate-400 mr-1 hidden sm:inline" />
+        <div className="flex items-center space-x-1.5 self-stretch sm:self-auto" role="group" aria-label="Bộ lọc trạng thái phiên đo">
           {['ALL', 'RECORDING', 'COMPLETED'].map((item) => (
             <button
               key={item}
+              type="button"
+              aria-pressed={filter === item}
               onClick={() => setFilter(item)}
-              className={`px-3 py-1.5 rounded-md font-medium text-xs transition ${
+              className={`px-3 py-1.5 rounded-lg font-medium text-xs transition min-h-[34px] ${
                 filter === item
-                  ? 'bg-slate-900 text-white font-semibold'
+                  ? 'bg-cyan-700 text-white font-semibold shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
@@ -167,87 +207,102 @@ export const GaitSessions = () => {
       </div>
 
       {/* Sessions Table */}
-      <div className="bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
-                <th className="py-3 px-4">Mã Phiên</th>
-                <th className="py-3 px-4">Bệnh Nhân</th>
-                <th className="py-3 px-4">Thiết Bị Cảm Biến</th>
-                <th className="py-3 px-4">Hoạt Động</th>
-                <th className="py-3 px-4">Số Bước Đo</th>
-                <th className="py-3 px-4">Thời Gian</th>
-                <th className="py-3 px-4">Trạng Thái</th>
-                <th className="py-3 px-4 text-right">Thao Tác</th>
+                <th scope="col" className="py-3.5 px-4">Mã Phiên</th>
+                <th scope="col" className="py-3.5 px-4">Bệnh Nhân</th>
+                <th scope="col" className="py-3.5 px-4">Thiết Bị Cảm Biến</th>
+                <th scope="col" className="py-3.5 px-4">Hoạt Động</th>
+                <th scope="col" className="py-3.5 px-4">Số Bước Đo</th>
+                <th scope="col" className="py-3.5 px-4">Thời Gian</th>
+                <th scope="col" className="py-3.5 px-4">Trạng Thái</th>
+                <th scope="col" className="py-3.5 px-4 text-right">Thao Tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {filteredSessions.length === 0 ? (
+              {loading ? (
+                Array.from({ length: 3 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td className="py-4 px-4"><div className="h-4 w-24 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-32 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-28 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-24 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-16 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-28 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-5 w-24 bg-slate-200 rounded" /></td>
+                    <td className="py-4 px-4 text-right"><div className="h-7 w-28 bg-slate-200 rounded ml-auto" /></td>
+                  </tr>
+                ))
+              ) : filteredSessions.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="py-8 text-center text-slate-400">
-                    {loading ? 'Đang tải dữ liệu phiên đo...' : 'Không tìm thấy phiên đo dáng đi phù hợp.'}
+                  <td colSpan="8" className="py-10 text-center text-slate-600">
+                    <p className="font-medium text-sm text-slate-800">
+                      Không tìm thấy phiên đo dáng đi phù hợp.
+                    </p>
                   </td>
                 </tr>
               ) : (
                 filteredSessions.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50 transition">
-                    <td className="py-3 px-4 font-mono font-semibold text-slate-900">{s.id}</td>
-                    <td className="py-3 px-4">
+                  <tr key={s.id} className="hover:bg-cyan-50/30 transition">
+                    <td className="py-3.5 px-4 font-mono font-semibold text-slate-900 tabular-nums">{s.id}</td>
+                    <td className="py-3.5 px-4">
                       {s.customerId ? (
                         <button
+                          type="button"
                           onClick={() => navigate(`/patients/${s.customerId}`)}
-                          className="font-bold text-slate-900 hover:text-teal-700 hover:underline flex items-center"
+                          className="font-bold text-slate-900 hover:text-cyan-700 hover:underline text-left"
                         >
-                          <User className="w-3.5 h-3.5 mr-1 text-slate-400" />
                           {s.customerName}
                         </button>
                       ) : (
                         <span className="text-slate-700">{s.customerName}</span>
                       )}
-                      <span className="text-[10px] text-slate-400 font-mono block">{s.customerId}</span>
+                      <span className="text-[10px] text-slate-500 font-mono block tabular-nums">{s.customerId}</span>
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600">
-                      <span className="flex items-center">
-                        <Radio className="w-3 h-3 mr-1 text-slate-400" />
-                        {s.deviceMac || 'BLE-DEVICE'}
-                      </span>
+                    <td className="py-3.5 px-4 font-mono text-slate-700 tabular-nums">
+                      {s.deviceMac || 'BLE-DEVICE'}
                     </td>
-                    <td className="py-3 px-4 capitalize font-medium text-slate-700">
+                    <td className="py-3.5 px-4 capitalize font-medium text-slate-700">
                       {s.activityType === 'walking' ? 'Đi bộ (Walking)' : s.activityType || 'Đi bộ'}
                     </td>
-                    <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                    <td className="py-3.5 px-4 font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                       {s.stepCount || 0} bước
                     </td>
-                    <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">{s.time}</td>
-                    <td className="py-3 px-4">
+                    <td className="py-3.5 px-4 text-slate-600 font-mono text-[11px] tabular-nums">{s.time}</td>
+                    <td className="py-3.5 px-4">
                       {s.status === 'COMPLETED' ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3 mr-1" /> Hoàn thành
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                          Hoàn thành
                         </span>
                       ) : (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 animate-pulse">
-                          <Clock className="w-3 h-3 mr-1" /> Đang đo (Live)
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 animate-pulse whitespace-nowrap">
+                          Đang đo (Live)
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right space-x-1">
+                    <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                       <button
+                        type="button"
                         onClick={() => handleOpenHeatmap(s)}
-                        className="p-1.5 text-teal-700 hover:text-teal-900 hover:bg-teal-50 rounded transition inline-flex items-center font-medium"
+                        aria-label={`Xem bản đồ áp lực FSR cho phiên ${s.id}`}
+                        className="px-3 py-1.5 text-cyan-800 hover:text-cyan-950 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200/80 rounded-lg transition inline-flex items-center font-semibold min-h-[34px]"
                         title="Xem Bản Đồ FSR Heatmap"
                       >
-                        <Eye className="w-4 h-4 mr-1" />
                         <span className="text-[11px]">Bản Đồ FSR</span>
                       </button>
 
                       {s.customerId && (
                         <button
+                          type="button"
                           onClick={() => navigate(`/patients/${s.customerId}`)}
-                          className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition inline-flex items-center"
+                          aria-label={`Xem hồ sơ bệnh nhân ${s.customerName}`}
+                          className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 rounded-lg transition inline-flex items-center justify-center min-h-[34px] min-w-[34px]"
                           title="Xem hồ sơ bệnh nhân"
                         >
-                          <ExternalLink className="w-4 h-4" />
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </td>

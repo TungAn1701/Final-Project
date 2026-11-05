@@ -55,7 +55,7 @@ class AuthControllerTest {
         when(jwtUtils.generateToken(eq("patient_le"), eq("CUSTOMER"), anyMap()))
                 .thenReturn("mock-patient-token");
 
-        AuthController.LoginRequest req = new AuthController.LoginRequest("patient_le", "pass123", "PATIENT");
+        AuthController.LoginRequest req = new AuthController.LoginRequest("patient_le", "password123", "PATIENT");
         ResponseEntity<AuthController.AuthResponse> resp = authController.login(req).block();
 
         assertNotNull(resp);
@@ -64,21 +64,21 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("Login rejected when username or password empty")
+    @DisplayName("Login rejected when username or password empty or shorter than 8 characters")
     void testLoginValidationFailures() {
         // Null request
         assertEquals(HttpStatus.BAD_REQUEST, authController.login(null).block().getStatusCode());
 
         // Empty username
-        AuthController.LoginRequest emptyUser = new AuthController.LoginRequest("", "pass123", "CLINICIAN");
+        AuthController.LoginRequest emptyUser = new AuthController.LoginRequest("", "password123", "CLINICIAN");
         assertEquals(HttpStatus.BAD_REQUEST, authController.login(emptyUser).block().getStatusCode());
 
         // Empty password
         AuthController.LoginRequest emptyPass = new AuthController.LoginRequest("dr_nguyen", "", "CLINICIAN");
         assertEquals(HttpStatus.BAD_REQUEST, authController.login(emptyPass).block().getStatusCode());
 
-        // Short password (< 4 chars)
-        AuthController.LoginRequest shortPass = new AuthController.LoginRequest("dr_nguyen", "12", "CLINICIAN");
+        // Short password (< 8 chars)
+        AuthController.LoginRequest shortPass = new AuthController.LoginRequest("dr_nguyen", "1234567", "CLINICIAN");
         assertEquals(HttpStatus.UNAUTHORIZED, authController.login(shortPass).block().getStatusCode());
 
         // Invalid role
