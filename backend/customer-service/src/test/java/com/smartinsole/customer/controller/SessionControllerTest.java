@@ -5,6 +5,7 @@ import com.smartinsole.customer.entity.CustomerEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.service.CustomerCacheService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -13,8 +14,12 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -36,6 +41,7 @@ class SessionControllerTest {
     @BeforeEach
     void setUp() {
         controller = new SessionController(sessionRepository, customerRepository);
+        SecurityContextHolder.clearContext();
     }
 
     private CustomerEntity createCustomer(String id) {
@@ -138,5 +144,38 @@ class SessionControllerTest {
         when(sessionRepository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(s1, s2));
         ResponseEntity<List<GaitSessionDto>> allResp = controller.listAllSessions();
         assertEquals(2, allResp.getBody().size());
+    }
+
+    @Test
+    @DisplayName("Redis Cache-Aside: getSession returns cached session without querying DB on cache hit")
+    void testGetSessionRedisCacheHit() {
+        CustomerCacheService cacheService = mock(CustomerCacheService.class);
+        SessionController cachedController = new SessionController(sessionRepository, customerRepository, cacheService);
+
+        GaitSessionDto cachedDto = GaitSessionDto.builder().id("s-cached").status("RECORDING").stepCount(25).build();
+        when(cacheService.getCachedSession("s-cached")).thenReturn(Optional.of(cachedDto));
+
+        ResponseEntity<GaitSessionDto> resp = cachedController.getSession("s-cached");
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals(25, resp.getBody().getStepCount());
+        verify(sessionRepository, never()).findById("s-cached");
+    }
+
+    @Test
+    @DisplayName("IDOR & Duplicate Session ID protection: CUSTOMER cannot access other patient's sessions")
+    void testSessionIdorAndDuplicateProtection() {
+        when(sessionRepository.existsById("SESS-DUP")).thenReturn(true);
+        GaitSessionDto dupDto = GaitSessionDto.builder().id("SESS-DUP").customerId("CUST-8801").build();
+        assertEquals(HttpStatus.CONFLICT, controller.createSession(dupDto).getStatusCode());
+
+        UsernamePasswordAuthenticationToken patientAuth = new UsernamePasswordAuthenticationToken(
+                "patient_le", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
+        );
+        patientAuth.setDetails("CUST-8801");
+        SecurityContextHolder.getContext().setAuthentication(patientAuth);
+
+        assertEquals(HttpStatus.FORBIDDEN, controller.listCustomerSessions("CUST-8802").getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, controller.listAllSessions().getStatusCode());
+        SecurityContextHolder.clearContext();
     }
 }

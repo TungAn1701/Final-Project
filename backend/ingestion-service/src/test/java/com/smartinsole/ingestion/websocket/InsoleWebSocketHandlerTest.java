@@ -114,4 +114,34 @@ class InsoleWebSocketHandlerTest {
 
         verify(bufferManager, times(1)).clearBuffer("sess-102", "right");
     }
+
+    @Test
+    @DisplayName("WebSocket ownership protection prevents second conflicting connection from wiping active buffer")
+    void testConflictingConnectionCannotEvictActiveBuffer() {
+        WebSocketSession ownerSession = mock(WebSocketSession.class);
+        Map<String, Object> ownerAttrs = new HashMap<>();
+        when(ownerSession.getUri()).thenReturn(URI.create("ws://localhost:8081/ws/sensor-stream?session_id=sess-shared&foot_side=right"));
+        when(ownerSession.getAttributes()).thenReturn(ownerAttrs);
+        when(ownerSession.getId()).thenReturn("ws-owner-1");
+
+        WebSocketSession intruderSession = mock(WebSocketSession.class);
+        Map<String, Object> intruderAttrs = new HashMap<>();
+        when(intruderSession.getUri()).thenReturn(URI.create("ws://localhost:8081/ws/sensor-stream?session_id=sess-shared&foot_side=right"));
+        when(intruderSession.getAttributes()).thenReturn(intruderAttrs);
+        when(intruderSession.getId()).thenReturn("ws-intruder-2");
+
+        handler.afterConnectionEstablished(ownerSession);
+        handler.afterConnectionEstablished(intruderSession);
+
+        assertEquals(true, ownerAttrs.get("is_buffer_owner"));
+        assertEquals(false, intruderAttrs.get("is_buffer_owner"));
+
+        // Intruder disconnects -> must NOT clear buffer
+        handler.afterConnectionClosed(intruderSession, CloseStatus.NORMAL);
+        verify(bufferManager, never()).clearBuffer("sess-shared", "right");
+
+        // Owner disconnects -> clears buffer
+        handler.afterConnectionClosed(ownerSession, CloseStatus.NORMAL);
+        verify(bufferManager, times(1)).clearBuffer("sess-shared", "right");
+    }
 }

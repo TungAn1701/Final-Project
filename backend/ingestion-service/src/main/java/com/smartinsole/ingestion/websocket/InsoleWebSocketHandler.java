@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Component
@@ -21,10 +22,15 @@ public class InsoleWebSocketHandler extends AbstractWebSocketHandler {
 
     private final BufferManagerService bufferManager;
     private final ObjectMapper objectMapper;
+    private final Map<String, String> activeSessionOwners = new ConcurrentHashMap<>();
 
     public InsoleWebSocketHandler(BufferManagerService bufferManager) {
         this.bufferManager = bufferManager;
         this.objectMapper = new ObjectMapper();
+    }
+
+    private String buildOwnerKey(String sessionId, String footSide) {
+        return sessionId + "_" + (footSide != null ? footSide : "right");
     }
 
     private String extractQueryParam(URI uri, String paramName, String defaultValue) {
@@ -44,11 +50,21 @@ public class InsoleWebSocketHandler extends AbstractWebSocketHandler {
         String footSide = extractQueryParam(session.getUri(), "foot_side", "right");
         session.getAttributes().put("session_id", sessionId);
         session.getAttributes().put("foot_side", footSide);
+        if (session.getId() != null) {
+            String ownerKey = buildOwnerKey(sessionId, footSide);
+            String existingOwner = activeSessionOwners.putIfAbsent(ownerKey, session.getId());
+            boolean isOwner = existingOwner == null || existingOwner.equals(session.getId());
+            session.getAttributes().put("is_buffer_owner", isOwner);
+        }
         log.info("WebSocket connected for session: {} ({})", sessionId, footSide);
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+        if (Boolean.FALSE.equals(session.getAttributes().get("is_buffer_owner"))) {
+            log.warn("Rejected unowned WebSocket frame on session {}", session.getAttributes().get("session_id"));
+            return;
+        }
         String payload = message.getPayload();
         FSRSampleDto sample = objectMapper.readValue(payload, FSRSampleDto.class);
 
@@ -74,6 +90,10 @@ public class InsoleWebSocketHandler extends AbstractWebSocketHandler {
 
     @Override
     protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) throws Exception {
+        if (Boolean.FALSE.equals(session.getAttributes().get("is_buffer_owner"))) {
+            log.warn("Rejected unowned binary WebSocket frame on session {}", session.getAttributes().get("session_id"));
+            return;
+        }
         ByteBuffer byteBuffer = message.getPayload();
         byte[] bytes = new byte[byteBuffer.remaining()];
         byteBuffer.get(bytes);
@@ -105,7 +125,16 @@ public class InsoleWebSocketHandler extends AbstractWebSocketHandler {
         String sessionId = (String) session.getAttributes().get("session_id");
         String footSide = (String) session.getAttributes().get("foot_side");
         if (sessionId != null) {
-            bufferManager.clearBuffer(sessionId, footSide);
+            String ownerKey = buildOwnerKey(sessionId, footSide);
+            String currentOwner = activeSessionOwners.get(ownerKey);
+            boolean isOwner = !Boolean.FALSE.equals(session.getAttributes().get("is_buffer_owner"))
+                    && (currentOwner == null || currentOwner.equals(session.getId()));
+            if (isOwner) {
+                activeSessionOwners.remove(ownerKey);
+                bufferManager.clearBuffer(sessionId, footSide);
+            } else {
+                log.warn("Skipped buffer eviction for non-owner WebSocket {} on session {}", session.getId(), sessionId);
+            }
         }
         log.info("WebSocket disconnected and cleaned: {} (session: {}, foot: {})", session.getId(), sessionId, footSide);
     }

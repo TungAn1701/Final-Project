@@ -25,6 +25,26 @@ services:
       - insole-network
 
   # ============================================================================
+  # 1.5 REDIS IN-MEMORY CACHE, BUFFER & MESSAGE QUEUE
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: insole-redis-cache
+    restart: always
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - insole-network
+
+  # ============================================================================
   # 2. INGESTION MICROSERVICE (Java Spring Boot 3 - Port 8081)
   # ============================================================================
   ingestion-service:
@@ -37,7 +57,13 @@ services:
       - "8081"
     environment:
       - CUSTOMER_SERVICE_URL=http://customer-service:8082
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
       - SERVER_PORT=8081
+    depends_on:
+      redis:
+        condition: service_healthy
     networks:
       - insole-network
 
@@ -56,9 +82,15 @@ services:
       - DATABASE_URL=jdbc:postgresql://db:5432/${POSTGRES_DB:-insole_db}
       - POSTGRES_USER=${POSTGRES_USER:-insole_user}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-insole_secure_password}
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
       - SERVER_PORT=8082
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - insole-network
@@ -78,10 +110,14 @@ services:
       - INGESTION_SERVICE_URL=http://ingestion-service:8081
       - INGESTION_WS_URL=ws://ingestion-service:8081
       - CUSTOMER_SERVICE_URL=http://customer-service:8082
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
       - SERVER_PORT=8000
     depends_on:
       - ingestion-service
       - customer-service
+      - redis
     networks:
       - insole-network
 
@@ -91,3 +127,4 @@ networks:
 
 volumes:
   postgres_data:
+  redis_data:

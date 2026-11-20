@@ -3,11 +3,16 @@ package com.smartinsole.customer.controller;
 import com.smartinsole.common.dto.CustomerDto;
 import com.smartinsole.customer.entity.CustomerEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
+import com.smartinsole.customer.service.CustomerCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -16,9 +21,19 @@ import java.util.stream.Collectors;
 public class CustomerController {
 
     private final CustomerRepository customerRepository;
+    private final CustomerCacheService cacheService;
+
+    @Autowired
+    public CustomerController(
+            CustomerRepository customerRepository,
+            @Autowired(required = false) CustomerCacheService cacheService
+    ) {
+        this.customerRepository = customerRepository;
+        this.cacheService = cacheService;
+    }
 
     public CustomerController(CustomerRepository customerRepository) {
-        this.customerRepository = customerRepository;
+        this(customerRepository, null);
     }
 
     private CustomerDto toDto(CustomerEntity e) {
@@ -39,11 +54,36 @@ public class CustomerController {
                 .build();
     }
 
+    private boolean hasRole(String role) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        String target = "ROLE_" + role.toUpperCase();
+        return auth.getAuthorities().stream().anyMatch(a -> target.equals(a.getAuthority()));
+    }
+
+    private boolean isCustomerAccessDenied(String targetCustomerId) {
+        if (!hasRole("CUSTOMER")) {
+            return false;
+        }
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        Object details = auth != null ? auth.getDetails() : null;
+        String ownCustomerId = details instanceof String ? (String) details : null;
+        return ownCustomerId == null || !ownCustomerId.equals(targetCustomerId);
+    }
+
     // 1. Create Customer Profile
     @PostMapping({"/api/v1/customers", "/api/v1/patients"})
     public ResponseEntity<CustomerDto> createCustomer(@RequestBody CustomerDto dto) {
+        if (hasRole("CUSTOMER")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        if (dto.getId() != null && !dto.getId().isBlank() && customerRepository.existsById(dto.getId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        }
         CustomerEntity entity = CustomerEntity.builder()
-                .id(dto.getId() != null ? dto.getId() : UUID.randomUUID().toString())
+                .id(dto.getId() != null && !dto.getId().isBlank() ? dto.getId() : UUID.randomUUID().toString())
                 .fullName(dto.getFullName())
                 .email(dto.getEmail())
                 .phoneNumber(dto.getPhoneNumber())
@@ -57,12 +97,19 @@ public class CustomerController {
                 .build();
 
         CustomerEntity saved = customerRepository.save(entity);
-        return ResponseEntity.status(HttpStatus.CREATED).body(toDto(saved));
+        CustomerDto savedDto = toDto(saved);
+        if (cacheService != null) {
+            cacheService.cacheCustomer(savedDto);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(savedDto);
     }
 
     // 2. List & Search Customers
     @GetMapping({"/api/v1/customers", "/api/v1/patients"})
     public ResponseEntity<List<CustomerDto>> listCustomers(@RequestParam(required = false) String search) {
+        if (hasRole("CUSTOMER")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<CustomerEntity> list;
         if (search != null && !search.trim().isEmpty()) {
             list = customerRepository.searchCustomers(search.trim());
@@ -75,14 +122,32 @@ public class CustomerController {
     // 3. Get Customer by ID
     @GetMapping({"/api/v1/customers/{id}", "/api/v1/patients/{id}"})
     public ResponseEntity<CustomerDto> getCustomer(@PathVariable String id) {
+        if (isCustomerAccessDenied(id)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        if (cacheService != null) {
+            Optional<CustomerDto> cached = cacheService.getCachedCustomer(id);
+            if (cached.isPresent()) {
+                return ResponseEntity.ok(cached.get());
+            }
+        }
         return customerRepository.findById(id)
-                .map(c -> ResponseEntity.ok(toDto(c)))
+                .map(c -> {
+                    CustomerDto dto = toDto(c);
+                    if (cacheService != null) {
+                        cacheService.cacheCustomer(dto);
+                    }
+                    return ResponseEntity.ok(dto);
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 
     // 4. Update Customer Profile
     @PutMapping({"/api/v1/customers/{id}", "/api/v1/patients/{id}"})
     public ResponseEntity<CustomerDto> updateCustomer(@PathVariable String id, @RequestBody CustomerDto dto) {
+        if (hasRole("CUSTOMER")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         return customerRepository.findById(id).map(existing -> {
             if (dto.getFullName() != null) existing.setFullName(dto.getFullName());
             if (dto.getEmail() != null) existing.setEmail(dto.getEmail());
@@ -96,15 +161,25 @@ public class CustomerController {
             if (dto.getMedicalNotes() != null) existing.setMedicalNotes(dto.getMedicalNotes());
 
             CustomerEntity updated = customerRepository.save(existing);
-            return ResponseEntity.ok(toDto(updated));
+            CustomerDto updatedDto = toDto(updated);
+            if (cacheService != null) {
+                cacheService.cacheCustomer(updatedDto);
+            }
+            return ResponseEntity.ok(updatedDto);
         }).orElse(ResponseEntity.notFound().build());
     }
 
     // 5. Delete Customer
     @DeleteMapping({"/api/v1/customers/{id}", "/api/v1/patients/{id}"})
     public ResponseEntity<Void> deleteCustomer(@PathVariable String id) {
+        if (hasRole("CUSTOMER") || hasRole("TECHNICIAN")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         if (customerRepository.existsById(id)) {
             customerRepository.deleteById(id);
+            if (cacheService != null) {
+                cacheService.evictCustomer(id);
+            }
             return ResponseEntity.noContent().build();
         }
         return ResponseEntity.notFound().build();

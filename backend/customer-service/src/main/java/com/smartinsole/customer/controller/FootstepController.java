@@ -7,8 +7,12 @@ import com.smartinsole.customer.entity.FootstepMeasurementEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.FootstepMeasurementRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.service.CustomerCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -23,10 +27,21 @@ public class FootstepController {
 
     private final FootstepMeasurementRepository footstepRepository;
     private final GaitSessionRepository sessionRepository;
+    private final CustomerCacheService cacheService;
 
-    public FootstepController(FootstepMeasurementRepository footstepRepository, GaitSessionRepository sessionRepository) {
+    @Autowired
+    public FootstepController(
+            FootstepMeasurementRepository footstepRepository,
+            GaitSessionRepository sessionRepository,
+            @Autowired(required = false) CustomerCacheService cacheService
+    ) {
         this.footstepRepository = footstepRepository;
         this.sessionRepository = sessionRepository;
+        this.cacheService = cacheService;
+    }
+
+    public FootstepController(FootstepMeasurementRepository footstepRepository, GaitSessionRepository sessionRepository) {
+        this(footstepRepository, sessionRepository, null);
     }
 
     private FootstepRecordDto toDto(FootstepMeasurementEntity e) {
@@ -100,13 +115,39 @@ public class FootstepController {
 
         // Atomic step count increment
         sessionRepository.incrementStepCount(sessionId);
+        if (cacheService != null) {
+            cacheService.evictSession(sessionId);
+        }
 
         return ResponseEntity.status(HttpStatus.CREATED).body(toDto(saved));
+    }
+
+    private boolean isCustomerSessionAccessDenied(String sessionId) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        boolean isCustomer = auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_CUSTOMER".equals(a.getAuthority()));
+        if (!isCustomer) {
+            return false;
+        }
+        Object details = auth.getDetails();
+        String ownCustomerId = details instanceof String ? (String) details : null;
+        if (ownCustomerId == null) {
+            return true;
+        }
+        return sessionRepository.findById(sessionId)
+                .map(s -> s.getCustomer() == null || !ownCustomerId.equals(s.getCustomer().getId()))
+                .orElse(false);
     }
 
     // 2. List footsteps of a session
     @GetMapping("/api/v1/sessions/{sessionId}/footsteps")
     public ResponseEntity<List<FootstepRecordDto>> listSessionFootsteps(@PathVariable String sessionId) {
+        if (isCustomerSessionAccessDenied(sessionId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<FootstepMeasurementEntity> list = footstepRepository.findBySessionIdOrderByStepNumberAsc(sessionId);
         return ResponseEntity.ok(list.stream().map(this::toDto).collect(Collectors.toList()));
     }

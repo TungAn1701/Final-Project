@@ -1,5 +1,6 @@
 package com.smartinsole.customer.security;
 
+import com.smartinsole.customer.service.CustomerCacheService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -75,6 +76,22 @@ class JwtAuthenticationFilterTest {
         when(request.getHeader("X-Internal-Service-Key")).thenReturn(null);
 
         filter.doFilterInternal(request, response, filterChain);
+
+        verify(filterChain, times(1)).doFilter(request, response);
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    @Test
+    @DisplayName("Filter rejects token revoked in Redis blacklist")
+    void testFilterRejectsBlacklistedToken() throws ServletException, IOException {
+        CustomerCacheService cacheService = mock(CustomerCacheService.class);
+        JwtAuthenticationFilter filterWithRedis = new JwtAuthenticationFilter(jwtProvider, cacheService);
+
+        when(request.getHeader("Authorization")).thenReturn("Bearer revoked-token");
+        when(jwtProvider.validateToken("revoked-token")).thenReturn(true);
+        when(cacheService.isTokenBlacklisted("revoked-token")).thenReturn(true);
+
+        filterWithRedis.doFilterInternal(request, response, filterChain);
 
         verify(filterChain, times(1)).doFilter(request, response);
         assertNull(SecurityContextHolder.getContext().getAuthentication());

@@ -85,6 +85,15 @@ public class DataInitializer {
             seedAccountIfMissing(
                     userRepository,
                     passwordEncoder,
+                    "admin",
+                    "password123",
+                    "ADMIN",
+                    "Quản trị viên Hệ thống (Admin)",
+                    null
+            );
+            seedAccountIfMissing(
+                    userRepository,
+                    passwordEncoder,
                     "dr_nguyen",
                     "password123",
                     "CLINICIAN",
@@ -106,7 +115,16 @@ public class DataInitializer {
                     "patient_le",
                     "password123",
                     "CUSTOMER",
-                    "Bệnh nhân: Lê Hoàng Nam",
+                    "Khách hàng: Lê Hoàng Nam",
+                    "CUST-8801"
+            );
+            seedAccountIfMissing(
+                    userRepository,
+                    passwordEncoder,
+                    "customer",
+                    "password123",
+                    "CUSTOMER",
+                    "Khách hàng: Lê Hoàng Nam",
                     "CUST-8801"
             );
         };

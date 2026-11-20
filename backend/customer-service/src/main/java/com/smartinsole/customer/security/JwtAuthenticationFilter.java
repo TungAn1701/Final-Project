@@ -1,9 +1,12 @@
 package com.smartinsole.customer.security;
 
+import com.smartinsole.customer.service.CustomerCacheService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -11,15 +14,30 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Collections;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtProvider jwtProvider;
+    private final CustomerCacheService cacheService;
+
+    @Value("${internal.service.key:smart-insole-internal-service-secret}")
+    private String internalServiceKey = "smart-insole-internal-service-secret";
+
+    @Autowired
+    public JwtAuthenticationFilter(
+            JwtProvider jwtProvider,
+            @Autowired(required = false) CustomerCacheService cacheService
+    ) {
+        this.jwtProvider = jwtProvider;
+        this.cacheService = cacheService;
+    }
 
     public JwtAuthenticationFilter(JwtProvider jwtProvider) {
-        this.jwtProvider = jwtProvider;
+        this(jwtProvider, null);
     }
 
     @Override
@@ -32,18 +50,28 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String serviceKey = request.getHeader("X-Internal-Service-Key");
 
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7);
+            String token = authHeader.substring(7).trim();
             if (jwtProvider.validateToken(token)) {
+                if (cacheService != null && cacheService.isTokenBlacklisted(token)) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
                 String username = jwtProvider.getUsernameFromToken(token);
                 String role = jwtProvider.getRoleFromToken(token);
-                SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + (role != null ? role.toUpperCase() : "CLINICIAN"));
+                String customerId = jwtProvider.getCustomerIdFromToken(token);
+                SimpleGrantedAuthority authority = new SimpleGrantedAuthority(
+                        "ROLE_" + (role != null ? role.toUpperCase() : "CLINICIAN")
+                );
 
                 UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
                         username, null, Collections.singletonList(authority)
                 );
+                if (customerId != null && !customerId.isBlank()) {
+                    auth.setDetails(customerId);
+                }
                 SecurityContextHolder.getContext().setAuthentication(auth);
             }
-        } else if ("smart-insole-internal-service-secret".equals(serviceKey)) {
+        } else if (isValidInternalServiceKey(serviceKey)) {
             UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
                     "internal-service", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_SERVICE"))
             );
@@ -51,5 +79,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private boolean isValidInternalServiceKey(String candidate) {
+        if (candidate == null || internalServiceKey == null || internalServiceKey.isBlank()) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                candidate.getBytes(StandardCharsets.UTF_8),
+                internalServiceKey.getBytes(StandardCharsets.UTF_8)
+        );
     }
 }

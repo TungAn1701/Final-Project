@@ -81,4 +81,47 @@ class JwtAuthenticationWebFilterTest {
         verify(jwtUtils, times(1)).validateToken("bad.token");
         verify(jwtUtils, never()).getUsernameFromToken(anyString());
     }
+
+    @Test
+    @DisplayName("Blacklisted token in Redis is rejected without setting security context")
+    void testFilterWithBlacklistedToken() {
+        RedisTokenBlacklistService blacklistService = mock(RedisTokenBlacklistService.class);
+        JwtAuthenticationWebFilter filterWithRedis = new JwtAuthenticationWebFilter(jwtUtils, blacklistService);
+
+        String token = "revoked.jwt.token";
+        when(jwtUtils.validateToken(token)).thenReturn(true);
+        when(blacklistService.isBlacklisted(token)).thenReturn(Mono.just(true));
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/customers")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        filterWithRedis.filter(exchange, chain).block();
+
+        verify(chain, times(1)).filter(exchange);
+        verify(blacklistService, times(1)).isBlacklisted(token);
+        verify(jwtUtils, never()).getUsernameFromToken(anyString());
+    }
+
+    @Test
+    @DisplayName("WebSocket request with valid ?token= query param sets ReactiveSecurityContext and strips spoofed X-Internal-Service-Key")
+    void testWebSocketQueryTokenAndStripInternalHeader() {
+        String token = "ws.jwt.token";
+        when(jwtUtils.validateToken(token)).thenReturn(true);
+        when(jwtUtils.getUsernameFromToken(token)).thenReturn("tech_tran");
+        when(jwtUtils.getRoleFromToken(token)).thenReturn("TECHNICIAN");
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/ws/sensor-stream?session_id=s1&token=" + token)
+                .header("X-Internal-Service-Key", "spoofed-secret")
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        filter.filter(exchange, chain).block();
+
+        verify(jwtUtils, times(1)).validateToken(token);
+        verify(chain, times(1)).filter(argThat(ex ->
+                !ex.getRequest().getHeaders().containsKey("X-Internal-Service-Key")
+        ));
+    }
 }

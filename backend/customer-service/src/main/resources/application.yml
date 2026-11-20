@@ -4,6 +4,11 @@ server:
 spring:
   application:
     name: customer-service
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2000ms
   datasource:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/insole_db}
     username: ${POSTGRES_USER:insole_user}
@@ -19,7 +24,11 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
 jwt:
-  secret: "SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!"
+  secret: "${JWT_SECRET:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}"
+
+internal:
+  service:
+    key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
 
 management:
   endpoints:

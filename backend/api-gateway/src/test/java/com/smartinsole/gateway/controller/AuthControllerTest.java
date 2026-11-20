@@ -1,6 +1,7 @@
 package com.smartinsole.gateway.controller;
 
 import com.smartinsole.gateway.security.JwtUtils;
+import com.smartinsole.gateway.security.RedisTokenBlacklistService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -114,5 +116,84 @@ class AuthControllerTest {
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertEquals("UP", resp.getBody().get("status"));
         assertEquals("api-gateway", resp.getBody().get("service"));
+    }
+
+    @Test
+    @DisplayName("Logout revokes JWT token in Redis blacklist and validate detects revoked token")
+    void testLogoutAndRevokedTokenValidation() {
+        RedisTokenBlacklistService blacklistService = mock(RedisTokenBlacklistService.class);
+        AuthController controllerWithRedis = new AuthController(jwtUtils, blacklistService);
+
+        when(jwtUtils.validateToken("active-jwt")).thenReturn(true);
+        when(jwtUtils.getRemainingValidityMs("active-jwt")).thenReturn(3600000L);
+        when(blacklistService.blacklistToken("active-jwt", 3600000L)).thenReturn(Mono.just(true));
+
+        ResponseEntity<Map<String, Object>> logoutResp = controllerWithRedis.logout("Bearer active-jwt").block();
+        assertNotNull(logoutResp);
+        assertEquals(HttpStatus.OK, logoutResp.getStatusCode());
+        assertEquals(true, logoutResp.getBody().get("revoked"));
+
+        // Validate revoked token -> returns valid=false, revoked=true
+        when(blacklistService.isBlacklisted("active-jwt")).thenReturn(Mono.just(true));
+        ResponseEntity<Map<String, Object>> valResp = controllerWithRedis.validateToken("active-jwt").block();
+        assertNotNull(valResp);
+        assertEquals(false, valResp.getBody().get("valid"));
+        assertEquals(true, valResp.getBody().get("revoked"));
+    }
+
+    @Test
+    @DisplayName("Login rate limiter returns 429 TOO_MANY_REQUESTS when limit exceeded")
+    void testLoginRateLimited() {
+        RedisTokenBlacklistService blacklistService = mock(RedisTokenBlacklistService.class);
+        AuthController controllerWithRedis = new AuthController(jwtUtils, blacklistService);
+
+        when(blacklistService.checkRateLimit(eq("login:dr_spam"), anyInt(), any(Duration.class)))
+                .thenReturn(Mono.just(false));
+
+        AuthController.LoginRequest req = new AuthController.LoginRequest("dr_spam", "password123", "CLINICIAN");
+        ResponseEntity<AuthController.AuthResponse> resp = controllerWithRedis.login(req).block();
+
+        assertNotNull(resp);
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, resp.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("Fallback auth blocks unknown username and blocks role privilege escalation")
+    void testFallbackBlocksPrivilegeEscalation() {
+        // Unknown user with default password -> 401 UNAUTHORIZED
+        AuthController.LoginRequest unknownUser = new AuthController.LoginRequest("attacker_user", "password123", "CLINICIAN");
+        ResponseEntity<AuthController.AuthResponse> respUnknown = authController.login(unknownUser).block();
+        assertNotNull(respUnknown);
+        assertEquals(HttpStatus.UNAUTHORIZED, respUnknown.getStatusCode());
+
+        // Known patient trying to escalate to CLINICIAN -> 403 FORBIDDEN
+        AuthController.LoginRequest escalateReq = new AuthController.LoginRequest("patient_le", "password123", "CLINICIAN");
+        ResponseEntity<AuthController.AuthResponse> respEscalate = authController.login(escalateReq).block();
+        assertNotNull(respEscalate);
+        assertEquals(HttpStatus.FORBIDDEN, respEscalate.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("Unified login without role selection automatically resolves ADMIN and CUSTOMER roles")
+    void testUnifiedLoginWithoutRoleSelection() {
+        when(jwtUtils.generateToken(eq("admin"), eq("ADMIN"), anyMap()))
+                .thenReturn("mock-admin-token");
+        when(jwtUtils.generateToken(eq("patient_le"), eq("CUSTOMER"), anyMap()))
+                .thenReturn("mock-customer-token");
+
+        // Admin login with empty role -> resolves to ADMIN
+        AuthController.LoginRequest adminReq = new AuthController.LoginRequest("admin", "password123", null);
+        ResponseEntity<AuthController.AuthResponse> adminResp = authController.login(adminReq).block();
+        assertNotNull(adminResp);
+        assertEquals(HttpStatus.OK, adminResp.getStatusCode());
+        assertEquals("ADMIN", adminResp.getBody().getRole());
+
+        // Customer login with empty role -> resolves to CUSTOMER
+        AuthController.LoginRequest custReq = new AuthController.LoginRequest("patient_le", "password123", "");
+        ResponseEntity<AuthController.AuthResponse> custResp = authController.login(custReq).block();
+        assertNotNull(custResp);
+        assertEquals(HttpStatus.OK, custResp.getStatusCode());
+        assertEquals("CUSTOMER", custResp.getBody().getRole());
+        assertEquals("CUST-8801", custResp.getBody().getCustomerId());
     }
 }

@@ -1,17 +1,20 @@
 import axiosClient from './axiosClient';
 
 export const authApi = {
-  // Login endpoint: POST /api/v1/auth/login
-  login: async (username, password, role = 'CLINICIAN') => {
-    const response = await axiosClient.post('/auth/login', {
+  // Unified Login endpoint: POST /api/v1/auth/login (Role is auto-detected from account on backend)
+  login: async (username, password, role = '') => {
+    const payload = {
       username,
       password,
-      role: role.toUpperCase(),
-    });
+    };
+    if (role && role.trim()) {
+      payload.role = role.trim().toUpperCase();
+    }
+    const response = await axiosClient.post('/auth/login', payload);
     return response.data;
   },
 
-  // Patient Account Activation / Sign-up (Model 1): POST /api/v1/auth/register-patient
+  // Customer Account Activation / Sign-up: POST /api/v1/auth/register-patient
   registerPatient: async (identifier, username, password) => {
     const response = await axiosClient.post('/auth/register-patient', {
       identifier,
@@ -24,6 +27,12 @@ export const authApi = {
   // Validate token: GET /api/v1/auth/validate
   validateToken: async (token) => {
     const response = await axiosClient.get(`/auth/validate?token=${token}`);
+    return response.data;
+  },
+
+  // Logout & revoke token in Redis blacklist: POST /api/v1/auth/logout
+  logout: async () => {
+    const response = await axiosClient.post('/auth/logout');
     return response.data;
   },
 

@@ -11,7 +11,7 @@ import { GaitSessions } from './pages/Sessions/GaitSessions';
 import { MyProfile } from './pages/CustomerPortal/MyProfile';
 import { NotFound } from './pages/NotFound';
 
-// Root index redirector based on current user role
+// Root index redirector based on current user role (Admin vs Customer)
 const RootRedirector = () => {
   const { isAuthenticated, isCustomer } = useAuth();
   if (!isAuthenticated) {
@@ -26,60 +26,60 @@ export function App() {
       <ErrorBoundary>
         <BrowserRouter>
           <Routes>
-          {/* Public Authentication Route */}
-          <Route path="/login" element={<Login />} />
+            {/* Unified Public Authentication Route (No Role Selection Required) */}
+            <Route path="/login" element={<Login />} />
 
-          {/* Protected Application Layout */}
-          <Route element={<AppLayout />}>
-            {/* Root index redirect */}
-            <Route path="/" element={<RootRedirector />} />
+            {/* Protected Application Layout */}
+            <Route element={<AppLayout />}>
+              {/* Root index redirect */}
+              <Route path="/" element={<RootRedirector />} />
 
-            {/* Clinician & Technician Routes */}
-            <Route
-              path="/patients"
-              element={
-                <ProtectedRoute allowedRoles={[ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
-                  <CustomerList />
-                </ProtectedRoute>
-              }
-            />
+              {/* Admin Console Routes (Admin / Seller / Clinical Operators) */}
+              <Route
+                path="/patients"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.ADMIN, ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
+                    <CustomerList />
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/patients/:id"
-              element={
-                <ProtectedRoute allowedRoles={[ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
-                  <CustomerDetail />
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/patients/:id"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.ADMIN, ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
+                    <CustomerDetail />
+                  </ProtectedRoute>
+                }
+              />
 
-            <Route
-              path="/sessions"
-              element={
-                <ProtectedRoute allowedRoles={[ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
-                  <GaitSessions />
-                </ProtectedRoute>
-              }
-            />
+              <Route
+                path="/sessions"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.ADMIN, ROLES.CLINICIAN, ROLES.TECHNICIAN]}>
+                    <GaitSessions />
+                  </ProtectedRoute>
+                }
+              />
 
-            {/* Customer / Patient Personal Portal Route */}
-            <Route
-              path="/my-profile"
-              element={
-                <ProtectedRoute allowedRoles={[ROLES.CUSTOMER]}>
-                  <MyProfile />
-                </ProtectedRoute>
-              }
-            />
+              {/* Customer / Buyer Sensor & One-Time Measurement Portal Route */}
+              <Route
+                path="/my-profile"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.CUSTOMER]}>
+                    <MyProfile />
+                  </ProtectedRoute>
+                }
+              />
 
-            {/* 404 Catch-All */}
-            <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </ErrorBoundary>
-  </AuthProvider>
-);
+              {/* 404 Catch-All */}
+              <Route path="*" element={<NotFound />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </ErrorBoundary>
+    </AuthProvider>
+  );
 }
 
 export default App;

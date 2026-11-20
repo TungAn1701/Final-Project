@@ -4,10 +4,19 @@ server:
 spring:
   application:
     name: ingestion-service
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2000ms
 
 customer:
   service:
     url: ${CUSTOMER_SERVICE_URL:http://localhost:8082}
+
+internal:
+  service:
+    key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
 
 management:
   endpoints:

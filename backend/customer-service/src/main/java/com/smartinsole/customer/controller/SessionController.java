@@ -5,8 +5,12 @@ import com.smartinsole.customer.entity.CustomerEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.service.CustomerCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -21,10 +25,21 @@ public class SessionController {
 
     private final GaitSessionRepository sessionRepository;
     private final CustomerRepository customerRepository;
+    private final CustomerCacheService cacheService;
 
-    public SessionController(GaitSessionRepository sessionRepository, CustomerRepository customerRepository) {
+    @Autowired
+    public SessionController(
+            GaitSessionRepository sessionRepository,
+            CustomerRepository customerRepository,
+            @Autowired(required = false) CustomerCacheService cacheService
+    ) {
         this.sessionRepository = sessionRepository;
         this.customerRepository = customerRepository;
+        this.cacheService = cacheService;
+    }
+
+    public SessionController(GaitSessionRepository sessionRepository, CustomerRepository customerRepository) {
+        this(sessionRepository, customerRepository, null);
     }
 
     private GaitSessionDto toDto(GaitSessionEntity e) {
@@ -42,16 +57,41 @@ public class SessionController {
                 .build();
     }
 
+    private boolean hasRole(String role) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        String target = "ROLE_" + role.toUpperCase();
+        return auth.getAuthorities().stream().anyMatch(a -> target.equals(a.getAuthority()));
+    }
+
+    private boolean isCustomerAccessDenied(String targetCustomerId) {
+        if (!hasRole("CUSTOMER")) {
+            return false;
+        }
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        Object details = auth != null ? auth.getDetails() : null;
+        String ownCustomerId = details instanceof String ? (String) details : null;
+        return ownCustomerId == null || !ownCustomerId.equals(targetCustomerId);
+    }
+
     // 1. Create a new Measurement Session
     @PostMapping("/api/v1/sessions")
     public ResponseEntity<GaitSessionDto> createSession(@RequestBody GaitSessionDto dto) {
+        if (isCustomerAccessDenied(dto.getCustomerId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        if (dto.getId() != null && !dto.getId().isBlank() && sessionRepository.existsById(dto.getId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        }
         Optional<CustomerEntity> customerOpt = customerRepository.findById(dto.getCustomerId());
         if (customerOpt.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
 
         GaitSessionEntity entity = GaitSessionEntity.builder()
-                .id(dto.getId() != null ? dto.getId() : UUID.randomUUID().toString())
+                .id(dto.getId() != null && !dto.getId().isBlank() ? dto.getId() : UUID.randomUUID().toString())
                 .customer(customerOpt.get())
                 .deviceMac(dto.getDeviceMac())
                 .activityType(dto.getActivityType() != null ? dto.getActivityType() : "walking")
@@ -62,31 +102,66 @@ public class SessionController {
                 .build();
 
         GaitSessionEntity saved = sessionRepository.save(entity);
-        return ResponseEntity.status(HttpStatus.CREATED).body(toDto(saved));
+        GaitSessionDto savedDto = toDto(saved);
+        if (cacheService != null) {
+            cacheService.cacheSession(savedDto);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(savedDto);
     }
 
     // 2. Get Session by ID
     @GetMapping("/api/v1/sessions/{id}")
     public ResponseEntity<GaitSessionDto> getSession(@PathVariable String id) {
-        return sessionRepository.findById(id)
-                .map(s -> ResponseEntity.ok(toDto(s)))
-                .orElse(ResponseEntity.notFound().build());
+        if (cacheService != null) {
+            Optional<GaitSessionDto> cached = cacheService.getCachedSession(id);
+            if (cached.isPresent()) {
+                if (isCustomerAccessDenied(cached.get().getCustomerId())) {
+                    return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                }
+                return ResponseEntity.ok(cached.get());
+            }
+        }
+        Optional<GaitSessionEntity> sessionOpt = sessionRepository.findById(id);
+        if (sessionOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        GaitSessionDto dto = toDto(sessionOpt.get());
+        if (isCustomerAccessDenied(dto.getCustomerId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        if (cacheService != null) {
+            cacheService.cacheSession(dto);
+        }
+        return ResponseEntity.ok(dto);
     }
 
     // 3. Mark Session Completed
     @PutMapping("/api/v1/sessions/{id}/complete")
     public ResponseEntity<GaitSessionDto> completeSession(@PathVariable String id) {
-        return sessionRepository.findById(id).map(session -> {
-            session.setStatus("COMPLETED");
-            session.setEndTime(LocalDateTime.now());
-            GaitSessionEntity saved = sessionRepository.save(session);
-            return ResponseEntity.ok(toDto(saved));
-        }).orElse(ResponseEntity.notFound().build());
+        Optional<GaitSessionEntity> sessionOpt = sessionRepository.findById(id);
+        if (sessionOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        GaitSessionEntity session = sessionOpt.get();
+        if (session.getCustomer() != null && isCustomerAccessDenied(session.getCustomer().getId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        session.setStatus("COMPLETED");
+        session.setEndTime(LocalDateTime.now());
+        GaitSessionEntity saved = sessionRepository.save(session);
+        GaitSessionDto dto = toDto(saved);
+        if (cacheService != null) {
+            cacheService.cacheSession(dto);
+        }
+        return ResponseEntity.ok(dto);
     }
 
     // 4. List all sessions of a Customer
     @GetMapping({"/api/v1/customers/{customerId}/sessions", "/api/v1/patients/{customerId}/sessions"})
     public ResponseEntity<List<GaitSessionDto>> listCustomerSessions(@PathVariable String customerId) {
+        if (isCustomerAccessDenied(customerId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<GaitSessionEntity> list = sessionRepository.findByCustomerIdOrderByCreatedAtDesc(customerId);
         return ResponseEntity.ok(list.stream().map(this::toDto).collect(Collectors.toList()));
     }
@@ -94,6 +169,9 @@ public class SessionController {
     // 5. List all active / recent sessions across all patients
     @GetMapping("/api/v1/sessions")
     public ResponseEntity<List<GaitSessionDto>> listAllSessions() {
+        if (hasRole("CUSTOMER")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<GaitSessionEntity> list = sessionRepository.findAllByOrderByCreatedAtDesc();
         return ResponseEntity.ok(list.stream().map(this::toDto).collect(Collectors.toList()));
     }

@@ -3,6 +3,7 @@ package com.smartinsole.customer.controller;
 import com.smartinsole.common.dto.CustomerDto;
 import com.smartinsole.customer.entity.CustomerEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
+import com.smartinsole.customer.service.CustomerCacheService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -11,8 +12,12 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -31,6 +36,7 @@ class CustomerControllerTest {
     @BeforeEach
     void setUp() {
         controller = new CustomerController(customerRepository);
+        SecurityContextHolder.clearContext();
     }
 
     private CustomerEntity createSampleEntity(String id, String name) {
@@ -141,5 +147,48 @@ class CustomerControllerTest {
         when(customerRepository.existsById("c-none")).thenReturn(false);
         ResponseEntity<Void> notFound = controller.deleteCustomer("c-none");
         assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("Redis Cache-Aside: getCustomer returns cached DTO without hitting DB on cache hit")
+    void testGetCustomerRedisCacheHit() {
+        CustomerCacheService cacheService = mock(CustomerCacheService.class);
+        CustomerController cachedController = new CustomerController(customerRepository, cacheService);
+
+        CustomerDto cachedDto = CustomerDto.builder().id("c-cached").fullName("Cached Patient").build();
+        when(cacheService.getCachedCustomer("c-cached")).thenReturn(Optional.of(cachedDto));
+
+        ResponseEntity<CustomerDto> resp = cachedController.getCustomer("c-cached");
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals("Cached Patient", resp.getBody().getFullName());
+        verify(customerRepository, never()).findById("c-cached");
+    }
+
+    @Test
+    @DisplayName("IDOR & Duplicate ID protection: CUSTOMER cannot access other patient's profile or overwrite existing ID")
+    void testIdorAndDuplicateIdProtection() {
+        // 1. Duplicate ID returns 409 CONFLICT
+        when(customerRepository.existsById("CUST-8801")).thenReturn(true);
+        CustomerDto duplicateDto = CustomerDto.builder().id("CUST-8801").fullName("Overwrite Attempt").build();
+        assertEquals(HttpStatus.CONFLICT, controller.createCustomer(duplicateDto).getStatusCode());
+
+        // 2. Authenticate as CUSTOMER with customerId = CUST-8801
+        UsernamePasswordAuthenticationToken patientAuth = new UsernamePasswordAuthenticationToken(
+                "patient_le", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
+        );
+        patientAuth.setDetails("CUST-8801");
+        SecurityContextHolder.getContext().setAuthentication(patientAuth);
+
+        // Accessing another patient CUST-8802 -> 403 FORBIDDEN
+        assertEquals(HttpStatus.FORBIDDEN, controller.getCustomer("CUST-8802").getStatusCode());
+        // Listing all customers -> 403 FORBIDDEN
+        assertEquals(HttpStatus.FORBIDDEN, controller.listCustomers(null).getStatusCode());
+        // Deleting customer -> 403 FORBIDDEN
+        assertEquals(HttpStatus.FORBIDDEN, controller.deleteCustomer("CUST-8801").getStatusCode());
+
+        // Accessing own profile CUST-8801 -> 200 OK
+        when(customerRepository.findById("CUST-8801")).thenReturn(Optional.of(createSampleEntity("CUST-8801", "Lê Hoàng Nam")));
+        assertEquals(HttpStatus.OK, controller.getCustomer("CUST-8801").getStatusCode());
+        SecurityContextHolder.clearContext();
     }
 }

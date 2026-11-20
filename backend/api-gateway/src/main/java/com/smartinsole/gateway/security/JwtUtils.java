@@ -68,4 +68,21 @@ public class JwtUtils {
                 .getPayload();
         return claims.get("role", String.class);
     }
+
+    public long getRemainingValidityMs(String token) {
+        try {
+            Claims claims = Jwts.parser()
+                    .verifyWith(getSigningKey())
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+            Date exp = claims.getExpiration();
+            if (exp == null) {
+                return jwtExpirationMs;
+            }
+            return Math.max(0L, exp.getTime() - System.currentTimeMillis());
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
+import { verificationStore } from '../../api/verificationStore';
 import { CustomerModal } from './CustomerModal';
 import {
   Search,
@@ -10,9 +11,14 @@ import {
   Eye,
   AlertCircle,
   X,
+  Cpu,
+  KeyRound,
+  Copy,
+  Check,
+  Plus,
 } from 'lucide-react';
 
-// Sample clinical demo patients for instant evaluation
+// Sample buyers who purchased the Smart Insole Sensor
 const SAMPLE_PATIENTS = [
   {
     id: 'CUST-8801',
@@ -53,7 +59,7 @@ const SAMPLE_PATIENTS = [
     weightKg: 78.0,
     heightCm: 168.0,
     address: 'Q. Hải Châu, Đà Nẵng',
-    medicalNotes: 'Bàn chân đái tháo đường Type 2; Mất cảm giác ngoại biên nhẹ, áp lực gót chân tăng cao.',
+    medicalNotes: 'Bàn chân đái tháo đường Type 2; Áp lực gót chân tăng cao.',
     createdAt: '2026-10-26T14:00:00',
   },
   {
@@ -77,6 +83,8 @@ export const CustomerList = () => {
   const { isClinician } = useAuth();
 
   const [customers, setCustomers] = useState([]);
+  const [sensors, setSensors] = useState(() => verificationStore.getSensors());
+  const [tickets, setTickets] = useState(() => verificationStore.getTickets());
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -84,7 +92,15 @@ export const CustomerList = () => {
   const [deleteError, setDeleteError] = useState('');
   const [patientToDelete, setPatientToDelete] = useState(null);
 
-  // Fetch customers from API
+  // Banner showing newly generated 1-time code for quick copy
+  const [newlyIssuedBanner, setNewlyIssuedBanner] = useState(null);
+  const [copiedCode, setCopiedCode] = useState('');
+
+  const refreshVerificationData = useCallback(() => {
+    setSensors(verificationStore.getSensors());
+    setTickets(verificationStore.getTickets());
+  }, []);
+
   const fetchCustomers = useCallback(async (keyword = '') => {
     setLoading(true);
     try {
@@ -92,13 +108,11 @@ export const CustomerList = () => {
       if (Array.isArray(data) && data.length > 0) {
         setCustomers(data);
       } else if (!keyword) {
-        // If empty backend DB, use sample clinical patients
         setCustomers(SAMPLE_PATIENTS);
       } else {
         setCustomers([]);
       }
-    } catch (err) {
-      console.warn('Backend unavailable, fallback to clinical local cache:', err);
+    } catch {
       if (keyword) {
         const filtered = SAMPLE_PATIENTS.filter(
           (p) =>
@@ -118,10 +132,10 @@ export const CustomerList = () => {
 
   useEffect(() => {
     fetchCustomers(search);
-  }, [fetchCustomers, search]);
+    refreshVerificationData();
+  }, [fetchCustomers, search, refreshVerificationData]);
 
-  // Handle Save
-  const handleSaved = (savedCustomer) => {
+  const handleSaved = (savedCustomer, sensorRecord, issuedTickets = []) => {
     setCustomers((prev) => {
       const index = prev.findIndex((c) => c.id === savedCustomer.id);
       if (index >= 0) {
@@ -131,334 +145,434 @@ export const CustomerList = () => {
       }
       return [savedCustomer, ...prev];
     });
+    refreshVerificationData();
+    if (issuedTickets.length > 0) {
+      setNewlyIssuedBanner({
+        customerName: savedCustomer.fullName,
+        sensorCode: sensorRecord?.sensorCode,
+        ticket: issuedTickets[0],
+        count: issuedTickets.length,
+      });
+    }
   };
 
-  // Request Delete (Only Clinician allowed)
+  const handleQuickIssueOneTimeCode = (customer, sensorCode) => {
+    const created = verificationStore.issueTicket({
+      customerId: customer.id,
+      customerName: customer.fullName,
+      sensorCode,
+      quantity: 1,
+    });
+    refreshVerificationData();
+    if (created.length > 0) {
+      setNewlyIssuedBanner({
+        customerName: customer.fullName,
+        sensorCode,
+        ticket: created[0],
+        count: 1,
+      });
+    }
+  };
+
+  const handleCopyCode = (code) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(code);
+    }
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(''), 2500);
+  };
+
   const requestDelete = (customer) => {
     if (!isClinician) {
-      setDeleteError('Chỉ Bác sĩ lâm sàng mới có quyền xóa hồ sơ bệnh nhân.');
+      setDeleteError('Chỉ Quản trị viên (Admin) mới có quyền xóa hồ sơ khách hàng.');
       setTimeout(() => setDeleteError(''), 4000);
       return;
     }
     setPatientToDelete(customer);
   };
 
-  // Confirm Delete
   const confirmDelete = async () => {
     if (!patientToDelete) return;
     const { id } = patientToDelete;
     try {
       await customerApi.deleteCustomer(id);
-    } catch (err) {
-      console.warn('Backend delete fallback:', err);
+    } catch {
+      // Offline fallback
     }
     setCustomers((prev) => prev.filter((c) => c.id !== id));
     setPatientToDelete(null);
   };
 
-  const calculateBmi = (weight, height) => {
-    if (!weight || !height) return { bmi: '--', color: 'text-slate-600 bg-slate-100 border-slate-200' };
-    const h = height / 100;
-    const val = (weight / (h * h)).toFixed(1);
-    const num = parseFloat(val);
-    if (num < 18.5) return { bmi: val, label: 'Thiếu cân', color: 'text-sky-800 bg-sky-50 border-sky-200' };
-    if (num <= 24.9) return { bmi: val, label: 'Chuẩn', color: 'text-emerald-800 bg-emerald-50 border-emerald-200' };
-    if (num <= 29.9) return { bmi: val, label: 'Thừa cân', color: 'text-amber-800 bg-amber-50 border-amber-200' };
-    return { bmi: val, label: 'Béo phì', color: 'text-rose-800 bg-rose-50 border-rose-200' };
+  const getSensorForCustomer = (customerId, idx) => {
+    const found = sensors.find((s) => s.customerId === customerId);
+    if (found) return found;
+    return {
+      sensorCode: `SN-INS-2026-880${idx + 1}`,
+      deviceMac: 'E4:65:B8:1A:2B:3C',
+      status: 'ACTIVE',
+    };
   };
 
-  // Clinical KPI statistics
-  const totalCount = customers.length;
-  const flatfootCount = customers.filter((c) =>
-    (c.medicalNotes || '').toLowerCase().match(/bẹt|flat|pronation|vòm/)
-  ).length;
-  const highRiskCount = customers.filter((c) =>
-    (c.medicalNotes || '').toLowerCase().match(/đái tháo đường|diabetic|gai|viêm/)
-  ).length;
+  const getTicketStatsForCustomer = (customerId) => {
+    const custTickets = tickets.filter((t) => t.customerId === customerId);
+    const available = custTickets.filter((t) => t.status === 'ISSUED').length;
+    const consumed = custTickets.filter((t) => t.status === 'CONSUMED').length;
+    const latestUnused = custTickets.find((t) => t.status === 'ISSUED');
+    return { available, consumed, latestUnused };
+  };
+
+  const totalCustomers = customers.length;
+  const totalAvailableTickets = tickets.filter((t) => t.status === 'ISSUED').length;
+  const totalConsumedTickets = tickets.filter((t) => t.status === 'CONSUMED').length;
 
   return (
     <div className="space-y-5">
-      {/* Page Title & Clinical Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-slate-200">
+      {/* Page Header */}
+      <div className="glass-card rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border border-white/10">
         <div>
-          <div className="flex items-center space-x-2.5">
-            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-              Quản Lý Hồ Sơ Bệnh Nhân
-            </h2>
-            <span className="text-xs font-mono font-semibold px-2.5 py-0.5 bg-cyan-50 text-cyan-800 border border-cyan-200 rounded-full tabular-nums">
-              {totalCount} Bệnh nhân
+          <div className="flex items-center flex-wrap gap-2.5">
+            <h1 className="text-xl sm:text-2xl font-bold text-[#F8FAFC] tracking-tight font-mono">
+              Quản Lý Người Mua & Thiết Bị Cảm Biến
+            </h1>
+            <span className="text-xs font-mono font-bold px-2.5 py-0.5 bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30 rounded-full tabular-nums">
+              {totalCustomers} KHÁCH HÀNG
             </span>
           </div>
-          <p className="text-xs text-slate-600 mt-1">
-            Tra cứu hồ sơ y bạ, tiền sử bàn chân và lịch sử các phiên đo áp lực dáng đi FSR 50Hz
+          <p className="text-xs text-[#94A3B8] mt-1">
+            Quản lý danh sách người mua cảm biến, mã định danh phần cứng (<span className="font-mono font-semibold text-[#38BDF8]">SN-INS</span>) và cấp mã lượt đo 1 lần (<span className="font-mono font-semibold text-[#22C55E]">MEAS</span>)
           </p>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center space-x-2.5">
+        <div className="flex items-center flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('/sessions')}
+            className="inline-flex items-center space-x-1.5 px-3.5 py-2.5 bg-[#0F172A] border border-white/15 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-mono font-bold rounded-xl transition cursor-pointer min-h-[42px]"
+          >
+            <KeyRound className="w-4 h-4 text-[#38BDF8]" aria-hidden="true" />
+            <span>Trung Tâm Cấp Mã 1 Lần</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
               setCustomerToEdit(null);
               setIsModalOpen(true);
             }}
-            className="inline-flex items-center px-4 py-2 bg-cyan-700 hover:bg-cyan-800 text-white text-xs font-semibold rounded-lg shadow-xs transition min-h-[40px]"
+            className="inline-flex items-center space-x-1.5 px-4 py-2.5 bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] text-xs font-mono font-bold rounded-xl shadow-[0_0_20px_rgba(34,197,94,0.3)] transition cursor-pointer min-h-[42px]"
           >
-            Thêm Bệnh Nhân Mới
+            <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+            <span>Thêm Người Mua & Cảm Biến</span>
           </button>
         </div>
       </div>
 
-      {/* Clinical KPI Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-            Tổng Hồ Sơ Đang Quản Lý
-          </span>
-          <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-0.5 block">
-            {totalCount}
-          </span>
+      {/* Newly Issued One-Time Code Callout Banner */}
+      {newlyIssuedBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-5 rounded-3xl bg-[#1B2336] text-[#F8FAFC] border-2 border-[#22C55E]/60 shadow-[0_0_30px_rgba(34,197,94,0.2)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <div className="inline-flex items-center space-x-1.5 text-[11px] font-mono uppercase tracking-wider text-[#22C55E] font-bold">
+              <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>ĐÃ CẤP MÃ LƯỢT ĐO 1 LẦN MỚI (ONE-TIME MEASUREMENT TOKEN)</span>
+            </div>
+            <div className="text-sm font-bold font-mono">
+              Khách hàng: <span className="text-[#38BDF8]">{newlyIssuedBanner.customerName}</span> • Cảm biến:{' '}
+              <span className="text-[#22C55E]">{newlyIssuedBanner.sensorCode}</span>
+            </div>
+            <p className="text-xs text-[#94A3B8]">
+              Gửi mã bên dưới cho khách hàng. Mã này chỉ kích hoạt được đúng <strong className="text-[#F8FAFC]">1 lần đo duy nhất</strong>.
+            </p>
+          </div>
+
+          <div className="flex items-center space-x-2 shrink-0">
+            <div className="px-4 py-2.5 rounded-xl bg-[#0F172A] border border-[#22C55E]/50 font-mono text-sm font-bold tracking-wider text-[#22C55E]">
+              {newlyIssuedBanner.ticket.code}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopyCode(newlyIssuedBanner.ticket.code)}
+              className="inline-flex items-center space-x-1.5 px-3.5 py-2.5 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-xs transition cursor-pointer min-h-[42px]"
+            >
+              {copiedCode === newlyIssuedBanner.ticket.code ? (
+                <>
+                  <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                  <span>Đã Copy</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                  <span>Copy Mã</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewlyIssuedBanner(null)}
+              aria-label="Đóng thông báo mã mới"
+              className="p-2 text-[#94A3B8] hover:text-[#F8FAFC] rounded-lg cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bento KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between border border-white/10">
+          <div>
+            <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
+              01 // CẢM BIẾN ĐÃ BÀN GIAO
+            </span>
+            <span className="text-2xl font-bold text-[#F8FAFC] font-mono tabular-nums mt-1 block">
+              {totalCustomers}{' '}
+              <span className="text-xs font-sans font-normal text-[#38BDF8]">thiết bị</span>
+            </span>
+          </div>
+          <div className="w-11 h-11 rounded-2xl bg-[#38BDF8]/15 border border-[#38BDF8]/30 flex items-center justify-center text-[#38BDF8]">
+            <Cpu className="w-5 h-5" aria-hidden="true" />
+          </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-            Chỉ Định Chỉnh Hình Vòm / Trục
-          </span>
-          <span className="text-2xl font-bold text-cyan-700 font-mono tabular-nums mt-0.5 block">
-            {flatfootCount} <span className="text-xs font-sans font-medium text-slate-500">ca</span>
-          </span>
+        <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between border border-white/10">
+          <div>
+            <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
+              02 // MÃ ĐO CHƯA DÙNG (ISSUED)
+            </span>
+            <span className="text-2xl font-bold text-[#22C55E] font-mono tabular-nums mt-1 block">
+              {totalAvailableTickets}{' '}
+              <span className="text-xs font-sans font-normal text-[#94A3B8]">lượt khả dụng</span>
+            </span>
+          </div>
+          <div className="w-11 h-11 rounded-2xl bg-[#22C55E]/15 border border-[#22C55E]/30 flex items-center justify-center text-[#22C55E]">
+            <KeyRound className="w-5 h-5" aria-hidden="true" />
+          </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-            Theo Dõi Nguy Cơ Cao / Mạn Tính
-          </span>
-          <span className="text-2xl font-bold text-amber-700 font-mono tabular-nums mt-0.5 block">
-            {highRiskCount} <span className="text-xs font-sans font-medium text-slate-500">ca</span>
-          </span>
+        <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between border border-white/10">
+          <div>
+            <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
+              03 // MÃ ĐÃ ĐO & XUẤT THÔNG SỐ
+            </span>
+            <span className="text-2xl font-bold text-[#38BDF8] font-mono tabular-nums mt-1 block">
+              {totalConsumedTickets}{' '}
+              <span className="text-xs font-sans font-normal text-[#94A3B8]">lượt hoàn tất</span>
+            </span>
+          </div>
+          <div className="w-11 h-11 rounded-2xl bg-[#38BDF8]/15 border border-[#38BDF8]/30 flex items-center justify-center text-[#38BDF8]">
+            <Check className="w-5 h-5" aria-hidden="true" />
+          </div>
         </div>
       </div>
 
       {deleteError && (
         <div
           role="alert"
-          className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-xs flex items-center"
+          className="p-3.5 bg-[#EF4444]/15 border border-[#EF4444]/40 rounded-2xl text-[#FCA5A5] text-xs flex items-center"
         >
-          <AlertCircle className="w-4 h-4 mr-2 shrink-0 text-rose-600" aria-hidden="true" />
+          <AlertCircle className="w-4 h-4 mr-2 shrink-0 text-[#EF4444]" aria-hidden="true" />
           <span>{deleteError}</span>
         </div>
       )}
 
       {/* Search & Filter Toolbar */}
-      <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
-          <div className="relative w-full sm:w-96">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="Tìm kiếm hồ sơ bệnh nhân"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm theo Tên, SĐT, Email hoặc Bệnh lý bàn chân..."
-              className="w-full pl-9 pr-8 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-600 focus:border-cyan-600 text-slate-900"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Xóa từ khóa tìm kiếm"
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
+      <div className="glass-card p-4 rounded-2xl border border-white/10 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <div className="relative w-full md:w-96">
+          <Search
+            className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Tìm kiếm khách hàng hoặc mã cảm biến"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm theo Tên người mua, SĐT, Mã KH..."
+            className="w-full pl-9 pr-8 py-2.5 text-xs border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] placeholder-[#94A3B8]/60 font-mono focus:outline-none focus:border-[#22C55E]"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Xóa từ khóa tìm kiếm"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#94A3B8] hover:text-[#F8FAFC] rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
-          {/* Quick pathology filter chips */}
-          <div className="flex items-center flex-wrap gap-1.5" role="group" aria-label="Lọc nhanh bệnh lý">
-            {[
-              { label: 'Tất cả', value: '' },
-              { label: 'Bàn chân bẹt', value: 'Bàn chân bẹt' },
-              { label: 'Viêm cân gan', value: 'Viêm cân gan' },
-              { label: 'Đái tháo đường', value: 'đái tháo đường' },
-            ].map((chip) => {
-              const active = search.toLowerCase() === chip.value.toLowerCase();
-              return (
-                <button
-                  key={chip.label}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setSearch(chip.value)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition border ${
-                    active
-                      ? 'bg-cyan-700 text-white border-cyan-700 font-semibold'
-                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              );
-            })}
-          </div>
+        <div className="text-xs text-[#94A3B8]">
+          Nhấn <strong className="text-[#22C55E] font-mono">+ Cấp Mã 1 Lần</strong> tại từng dòng để phát hành nhanh mã đo mới cho người mua.
         </div>
       </div>
 
-      {/* Clinical Patient Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+      {/* Buyers & Sensors Table */}
+      <div className="glass-card rounded-3xl border border-white/15 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
-                <th scope="col" className="py-3.5 px-4">Mã Bệnh Nhân</th>
-                <th scope="col" className="py-3.5 px-4">Họ và Tên</th>
-                <th scope="col" className="py-3.5 px-4">Liên Hệ</th>
-                <th scope="col" className="py-3.5 px-4">Nhân Trắc Học</th>
-                <th scope="col" className="py-3.5 px-4">BMI</th>
-                <th scope="col" className="py-3.5 px-4">Tiền Sử Bệnh Lý Bàn Chân</th>
-                <th scope="col" className="py-3.5 px-4 text-right">Thao Tác</th>
+              <tr className="bg-[#0F172A]/80 border-b border-white/10 text-[#94A3B8] font-mono font-bold uppercase tracking-wider text-[11px]">
+                <th scope="col" className="py-4 px-4">Người Mua Hàng</th>
+                <th scope="col" className="py-4 px-4">Mã Cảm Biến Sở Hữu</th>
+                <th scope="col" className="py-4 px-4">Mã Lượt Đo 1 Lần</th>
+                <th scope="col" className="py-4 px-4">Cỡ Giày & Thể Trạng</th>
+                <th scope="col" className="py-4 px-4">Ghi Chú Bàn Chân</th>
+                <th scope="col" className="py-4 px-4 text-right">Cấp Mã & Thao Tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-white/10">
               {loading ? (
                 Array.from({ length: 4 }).map((_, idx) => (
                   <tr key={idx} className="animate-pulse">
-                    <td className="py-4 px-4"><div className="h-4 w-20 bg-slate-200 rounded" /></td>
-                    <td className="py-4 px-4">
-                      <div className="h-4 w-32 bg-slate-200 rounded mb-1.5" />
-                      <div className="h-3 w-20 bg-slate-100 rounded" />
-                    </td>
-                    <td className="py-4 px-4">
-                      <div className="h-4 w-24 bg-slate-200 rounded mb-1.5" />
-                      <div className="h-3 w-28 bg-slate-100 rounded" />
-                    </td>
-                    <td className="py-4 px-4">
-                      <div className="h-4 w-16 bg-slate-200 rounded mb-1.5" />
-                      <div className="h-3 w-24 bg-slate-100 rounded" />
-                    </td>
-                    <td className="py-4 px-4"><div className="h-5 w-20 bg-slate-200 rounded-md" /></td>
-                    <td className="py-4 px-4"><div className="h-4 w-48 bg-slate-200 rounded" /></td>
-                    <td className="py-4 px-4 text-right"><div className="h-7 w-24 bg-slate-200 rounded ml-auto" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-32 bg-[#272F42] rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-5 w-36 bg-[#272F42] rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-5 w-28 bg-[#272F42] rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-24 bg-[#272F42] rounded" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-44 bg-[#272F42] rounded" /></td>
+                    <td className="py-4 px-4 text-right"><div className="h-8 w-32 bg-[#272F42] rounded ml-auto" /></td>
                   </tr>
                 ))
               ) : customers.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="py-10 text-center text-slate-600">
-                    <p className="font-medium text-sm text-slate-800">
-                      Không tìm thấy hồ sơ bệnh nhân phù hợp với từ khóa.
+                  <td colSpan="6" className="py-10 text-center text-[#94A3B8]">
+                    <p className="font-semibold text-sm text-[#F8FAFC] font-mono">
+                      Không tìm thấy khách hàng phù hợp.
                     </p>
-                    {search && (
-                      <button
-                        type="button"
-                        onClick={() => setSearch('')}
-                        className="mt-2.5 inline-flex items-center px-3 py-1.5 text-xs font-semibold text-cyan-700 bg-cyan-50 hover:bg-cyan-100 rounded-lg border border-cyan-200 transition"
-                      >
-                        Xóa bộ lọc tìm kiếm
-                      </button>
-                    )}
                   </td>
                 </tr>
               ) : (
-                customers.map((c) => {
-                  const bmiInfo = calculateBmi(c.weightKg, c.heightCm);
-                  return (
-                    <tr key={c.id} className="hover:bg-cyan-50/30 transition group">
-                      {/* ID */}
-                      <td className="py-3.5 px-4 font-mono font-semibold text-slate-700 tabular-nums">
-                        {c.id.length > 10 ? `${c.id.substring(0, 8)}...` : c.id}
-                      </td>
+                customers.map((c, idx) => {
+                  const sensor = getSensorForCustomer(c.id, idx);
+                  const ticketStats = getTicketStatsForCustomer(c.id);
 
-                      {/* Name & Age / Gender */}
-                      <td className="py-3.5 px-4">
+                  return (
+                    <tr key={c.id} className="hover:bg-[#272F42]/60 transition">
+                      {/* Buyer Name & Contact */}
+                      <td className="py-4 px-4">
                         <button
                           type="button"
                           onClick={() => navigate(`/patients/${c.id}`)}
-                          className="font-bold text-slate-900 hover:text-cyan-700 text-sm text-left transition"
+                          className="font-bold text-[#F8FAFC] hover:text-[#22C55E] text-sm text-left transition cursor-pointer font-mono"
                         >
                           {c.fullName}
                         </button>
-                        <div className="text-slate-600 text-[11px] tabular-nums">
-                          {c.age} tuổi • {c.gender === 'male' ? 'Nam' : c.gender === 'female' ? 'Nữ' : 'Khác'}
+                        <div className="text-[11px] text-[#94A3B8] font-mono tabular-nums mt-0.5">
+                          {c.id} • {c.phoneNumber}
                         </div>
                       </td>
 
-                      {/* Contact */}
-                      <td className="py-3.5 px-4">
-                        <div className="font-mono text-slate-800 tabular-nums">{c.phoneNumber}</div>
-                        {c.email && (
-                          <div className="text-slate-500 text-[11px] truncate max-w-[150px]" title={c.email}>
-                            {c.email}
+                      {/* Bound Sensor Code */}
+                      <td className="py-4 px-4">
+                        <div className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-[#0F172A] text-[#38BDF8] font-mono text-xs font-bold border border-[#38BDF8]/30">
+                          <Cpu className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" aria-hidden="true" />
+                          <span>{sensor.sensorCode}</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-[#94A3B8] mt-1">
+                          MAC: {sensor.deviceMac}
+                        </div>
+                      </td>
+
+                      {/* One-Time Measurement Ticket Status */}
+                      <td className="py-4 px-4">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
+                              ticketStats.available > 0
+                                ? 'bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/30'
+                                : 'bg-[#F59E0B]/15 text-[#FDE68A] border-[#F59E0B]/30'
+                            }`}
+                          >
+                            Còn {ticketStats.available} mã
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono bg-[#0F172A] text-[#94A3B8] border border-white/10">
+                            Đã đo: {ticketStats.consumed}
+                          </span>
+                        </div>
+                        {ticketStats.latestUnused && (
+                          <div className="mt-1.5 flex items-center space-x-1.5">
+                            <span className="font-mono text-[11px] text-[#22C55E] font-bold">
+                              {ticketStats.latestUnused.code}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(ticketStats.latestUnused.code)}
+                              aria-label={`Copy mã ${ticketStats.latestUnused.code}`}
+                              className="p-0.5 text-[#94A3B8] hover:text-[#22C55E] rounded cursor-pointer"
+                              title="Copy mã chưa dùng"
+                            >
+                              {copiedCode === ticketStats.latestUnused.code ? (
+                                <Check className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                            </button>
                           </div>
                         )}
                       </td>
 
                       {/* Anthropometrics */}
-                      <td className="py-3.5 px-4 text-slate-700 tabular-nums">
-                        <div>
-                          <span className="font-semibold text-slate-900 font-mono">EU {c.shoeSizeEu}</span>
-                        </div>
-                        <div className="text-slate-600 text-[11px] font-mono">
+                      <td className="py-4 px-4 font-mono tabular-nums">
+                        <div className="font-bold text-[#F8FAFC]">Size EU {c.shoeSizeEu}</div>
+                        <div className="text-[11px] text-[#94A3B8]">
                           {c.heightCm} cm • {c.weightKg} kg
                         </div>
                       </td>
 
-                      {/* BMI */}
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold font-mono tabular-nums ${bmiInfo.color}`}
-                        >
-                          {bmiInfo.bmi} {bmiInfo.label && `(${bmiInfo.label})`}
-                        </span>
-                      </td>
-
-                      {/* Medical Notes */}
-                      <td className="py-3.5 px-4 max-w-xs">
-                        <p
-                          className="text-slate-700 text-xs line-clamp-2 leading-relaxed"
-                          title={c.medicalNotes || ''}
-                        >
-                          {c.medicalNotes || <span className="text-slate-400 italic">Chưa ghi nhận</span>}
+                      {/* Notes */}
+                      <td className="py-4 px-4 max-w-xs">
+                        <p className="text-[#94A3B8] text-xs line-clamp-2 leading-relaxed">
+                          {c.medicalNotes || 'Chưa có ghi chú'}
                         </p>
                       </td>
 
-                      {/* Action Buttons */}
-                      <td className="py-3.5 px-4 text-right">
+                      {/* Actions */}
+                      <td className="py-4 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center space-x-1.5">
-                          {/* View Detail & Sessions */}
+                          <button
+                            type="button"
+                            onClick={() => handleQuickIssueOneTimeCode(c, sensor.sensorCode)}
+                            className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-[11px] transition cursor-pointer min-h-[36px]"
+                            title="Cấp thêm 1 mã lượt đo dùng 1 lần cho khách hàng này"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 stroke-[2.2]" aria-hidden="true" />
+                            <span>+ Cấp Mã 1 Lần</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => navigate(`/patients/${c.id}`)}
-                            aria-label={`Xem chi tiết bệnh nhân ${c.fullName}`}
-                            className="p-2 text-cyan-800 hover:text-cyan-950 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200/80 rounded-lg transition min-h-[34px] min-w-[34px] inline-flex items-center justify-center"
-                            title="Xem chi tiết hồ sơ & lịch sử phiên đo"
+                            aria-label={`Xem chi tiết ${c.fullName}`}
+                            className="p-2 text-[#38BDF8] hover:text-[#F8FAFC] bg-[#0F172A] hover:bg-[#272F42] border border-white/10 rounded-xl transition cursor-pointer min-h-[36px] min-w-[36px] inline-flex items-center justify-center"
+                            title="Xem chi tiết & danh sách mã"
                           >
                             <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
 
-                          {/* Edit (Clinician & Technician) */}
                           <button
                             type="button"
                             onClick={() => {
                               setCustomerToEdit(c);
                               setIsModalOpen(true);
                             }}
-                            aria-label={`Chỉnh sửa hồ sơ ${c.fullName}`}
-                            className="p-2 text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition min-h-[34px] min-w-[34px] inline-flex items-center justify-center"
-                            title="Chỉnh sửa thông tin"
+                            aria-label={`Chỉnh sửa ${c.fullName}`}
+                            className="p-2 text-[#94A3B8] hover:text-[#F8FAFC] bg-[#0F172A] hover:bg-[#272F42] border border-white/10 rounded-xl transition cursor-pointer min-h-[36px] min-w-[36px] inline-flex items-center justify-center"
+                            title="Sửa thông tin & Mã cảm biến"
                           >
                             <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
 
-                          {/* Delete (Clinician only - KTV does NOT have delete icon) */}
                           {isClinician && (
                             <button
                               type="button"
                               onClick={() => requestDelete(c)}
-                              aria-label={`Xóa hồ sơ bệnh nhân ${c.fullName}`}
-                              className="p-2 text-rose-700 hover:text-rose-900 hover:bg-rose-100 bg-rose-50/70 border border-rose-200/70 rounded-lg transition min-h-[34px] min-w-[34px] inline-flex items-center justify-center"
-                              title="Xóa hồ sơ bệnh nhân (Bác sĩ)"
+                              aria-label={`Xóa ${c.fullName}`}
+                              className="p-2 text-[#EF4444] hover:text-[#FCA5A5] bg-[#EF4444]/10 hover:bg-[#EF4444]/20 border border-[#EF4444]/30 rounded-xl transition cursor-pointer min-h-[36px] min-w-[36px] inline-flex items-center justify-center"
+                              title="Xóa khách hàng"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -477,25 +591,25 @@ export const CustomerList = () => {
       {/* Delete Confirmation Modal */}
       {patientToDelete && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#0F172A]/80 backdrop-blur-md flex items-center justify-center p-4"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="delete-dialog-title"
           aria-describedby="delete-dialog-desc"
         >
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6">
+          <div className="glass-panel rounded-3xl border border-white/15 max-w-md w-full p-6 text-[#F8FAFC]">
             <div className="flex items-start space-x-3">
-              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-[#EF4444]/20 text-[#EF4444] border border-[#EF4444]/40 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" aria-hidden="true" />
               </div>
               <div>
-                <h3 id="delete-dialog-title" className="text-base font-bold text-slate-900">
-                  Xác Nhận Xóa Hồ Sơ Bệnh Nhân
+                <h3 id="delete-dialog-title" className="text-base font-bold font-mono text-[#F8FAFC]">
+                  Xác Nhận Xóa Hồ Sơ Người Mua
                 </h3>
-                <p id="delete-dialog-desc" className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Bạn có chắc chắn muốn xóa hồ sơ của bệnh nhân{' '}
-                  <strong className="text-slate-900">{patientToDelete.fullName}</strong> (Mã:{' '}
-                  <span className="font-mono">{patientToDelete.id}</span>)? Thao tác này không thể hoàn tác.
+                <p id="delete-dialog-desc" className="text-xs text-[#94A3B8] mt-1 leading-relaxed">
+                  Bạn có chắc chắn muốn xóa hồ sơ người mua{' '}
+                  <strong className="text-[#F8FAFC]">{patientToDelete.fullName}</strong> (Mã:{' '}
+                  <span className="font-mono text-[#38BDF8]">{patientToDelete.id}</span>)?
                 </p>
               </div>
             </div>
@@ -503,14 +617,14 @@ export const CustomerList = () => {
               <button
                 type="button"
                 onClick={() => setPatientToDelete(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition min-h-[38px]"
+                className="px-4 py-2 text-xs font-mono font-semibold text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#272F42] rounded-xl transition cursor-pointer min-h-[38px]"
               >
                 Hủy Bỏ
               </button>
               <button
                 type="button"
                 onClick={confirmDelete}
-                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition shadow-xs min-h-[38px]"
+                className="px-4 py-2 text-xs font-mono font-bold text-[#F8FAFC] bg-[#EF4444] hover:bg-red-600 rounded-xl transition cursor-pointer min-h-[38px]"
               >
                 Xác Nhận Xóa
               </button>

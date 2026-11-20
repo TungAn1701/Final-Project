@@ -1,51 +1,38 @@
 import React from 'react';
-import { useAuth, ROLES } from '../../context/AuthContext';
+import { NavLink } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import {
   Activity,
   LogOut,
   Menu,
-  X
+  X,
+  ShieldCheck,
+  Cpu,
+  Users,
+  KeyRound,
 } from 'lucide-react';
 
 export const TopBar = ({ onToggleMobileMenu, isMobileMenuOpen }) => {
-  const { user, logout } = useAuth();
+  const { user, isCustomer, logout, gatewayStatus } = useAuth();
 
-  const getRoleBadge = (role) => {
-    switch (role) {
-      case ROLES.CLINICIAN:
-        return (
-          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-            Bác Sĩ Lâm Sàng
-          </span>
-        );
-      case ROLES.TECHNICIAN:
-        return (
-          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-cyan-50 text-cyan-800 border border-cyan-200">
-            Kỹ Thuật Viên
-          </span>
-        );
-      case ROLES.CUSTOMER:
-        return (
-          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
-            Bệnh Nhân
-          </span>
-        );
-      default:
-        return null;
-    }
-  };
+  const navPillClass = ({ isActive }) =>
+    `inline-flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-mono font-semibold transition-all duration-200 min-h-[40px] ${
+      isActive
+        ? 'bg-[#22C55E] text-[#0F172A] shadow-[0_0_20px_rgba(34,197,94,0.35)] font-bold'
+        : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/5'
+    }`;
 
   return (
-    <header className="h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30 px-4 sm:px-6 flex items-center justify-between shadow-2xs">
-      {/* Left: Mobile Menu Button & Brand Title */}
-      <div className="flex items-center space-x-3">
+    <header className="h-[4.25rem] bg-[#0F172A]/85 backdrop-blur-xl border-b border-white/10 sticky top-0 z-30 px-4 sm:px-8 flex items-center justify-between">
+      {/* Left: Brand Identity & Hardware Status */}
+      <div className="flex items-center space-x-3.5">
         {onToggleMobileMenu && (
           <button
             type="button"
             onClick={onToggleMobileMenu}
             aria-label={isMobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'}
             aria-expanded={Boolean(isMobileMenuOpen)}
-            className="lg:hidden p-2 -ml-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition min-h-[40px] min-w-[40px] flex items-center justify-center"
+            className="lg:hidden p-2 -ml-1 rounded-xl text-[#94A3B8] hover:text-white hover:bg-white/10 transition min-h-[42px] min-w-[42px] flex items-center justify-center"
           >
             {isMobileMenuOpen ? (
               <X className="w-5 h-5" aria-hidden="true" />
@@ -55,41 +42,82 @@ export const TopBar = ({ onToggleMobileMenu, isMobileMenuOpen }) => {
           </button>
         )}
 
-        <div className="w-9 h-9 bg-gradient-to-br from-slate-900 to-cyan-950 rounded-lg flex items-center justify-center text-white shadow-xs border border-cyan-500/20 shrink-0">
-          <Activity className="w-5 h-5 text-cyan-400" aria-hidden="true" />
+        <div className="w-10 h-10 rounded-xl bg-[#1B2336] border border-[#22C55E]/40 flex items-center justify-center shadow-[0_0_15px_rgba(34,197,94,0.2)] shrink-0">
+          <Activity className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
         </div>
+
         <div>
-          <div className="flex items-center space-x-2">
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight leading-none">
-              SMART ORTHOTIC INSOLE
+          <div className="flex items-center space-x-2.5">
+            <h1 className="text-sm sm:text-base font-mono font-bold text-[#F8FAFC] tracking-tight leading-none">
+              INSOLE.VERIFY
             </h1>
+            <span className="hidden sm:inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" aria-hidden="true" />
+              <span>{gatewayStatus === 'UP' ? 'GATEWAY LIVE' : 'VERIFY READY'}</span>
+            </span>
           </div>
-          <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 font-medium line-clamp-1">
-            Hệ Thống Phân Tích Dáng Đi & Thiết Kế Lót Giày Y Tế
+          <p className="text-[11px] text-[#94A3B8] mt-1 font-sans line-clamp-1">
+            {isCustomer
+              ? 'Customer Hardware & One-Time Token Station'
+              : 'Admin Command Center • Sensor & Token Provisioning'}
           </p>
         </div>
       </div>
 
-      {/* Right Controls: User Profile, Role Badge & Logout */}
-      <div className="flex items-center space-x-3">
-        <div className="hidden sm:block">{getRoleBadge(user?.role)}</div>
+      {/* Center: Floating Glassmorphism Command Navigation (Desktop) */}
+      <nav
+        aria-label="Điều hướng chính"
+        className="hidden lg:flex items-center p-1 rounded-2xl bg-[#1B2336]/90 border border-white/10 space-x-1"
+      >
+        {!isCustomer ? (
+          <>
+            <NavLink to="/patients" className={navPillClass}>
+              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>01. Người Mua & Cảm Biến</span>
+            </NavLink>
+            <NavLink to="/sessions" className={navPillClass}>
+              <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>02. Cấp Mã 1 Lần & Sổ Cái</span>
+            </NavLink>
+          </>
+        ) : (
+          <NavLink to="/my-profile" className={navPillClass}>
+            <Cpu className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Trạm Đo Cảm Biến & Mã 1 Lần</span>
+          </NavLink>
+        )}
+      </nav>
 
-        {/* User Card */}
-        <div className="hidden md:flex flex-col text-right border-l border-slate-200 pl-3">
-          <span className="text-xs font-semibold text-slate-900">{user?.displayName}</span>
-          <span className="text-[11px] text-slate-600">{user?.department}</span>
+      {/* Right: Role Status Pill, User Info & Logout */}
+      <div className="flex items-center space-x-3">
+        <div className="hidden sm:block">
+          {isCustomer ? (
+            <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-semibold bg-[#1B2336] text-[#22C55E] border border-[#22C55E]/30">
+              <Cpu className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
+              <span>BUYER_PORTAL</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-semibold bg-[#1B2336] text-sky-400 border border-sky-400/30">
+              <ShieldCheck className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+              <span>ADMIN_ROOT</span>
+            </span>
+          )}
         </div>
 
-        {/* Logout Button */}
+        <div className="hidden md:flex flex-col text-right border-l border-white/10 pl-3">
+          <span className="text-xs font-semibold text-[#F8FAFC]">{user?.displayName}</span>
+          <span className="text-[11px] font-mono text-[#94A3B8]">@{user?.username}</span>
+        </div>
+
         <button
           type="button"
           onClick={logout}
           aria-label="Đăng xuất khỏi hệ thống"
-          className="inline-flex items-center space-x-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition min-h-[38px]"
+          className="inline-flex items-center space-x-1.5 px-3 py-2 text-xs font-mono font-semibold text-[#F8FAFC] hover:text-white bg-[#1B2336] hover:bg-[#EF4444]/20 border border-white/10 hover:border-[#EF4444]/50 rounded-xl transition min-h-[40px]"
           title="Đăng xuất"
         >
-          <LogOut className="w-4 h-4" aria-hidden="true" />
-          <span className="hidden sm:inline">Đăng xuất</span>
+          <LogOut className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+          <span className="hidden sm:inline">THOÁT</span>
         </button>
       </div>
     </header>

@@ -1,5 +1,6 @@
 package com.smartinsole.ingestion.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartinsole.common.dto.FSRSampleDto;
 import com.smartinsole.common.dto.FootstepRawDataDto;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.ListOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
@@ -157,5 +161,42 @@ class BufferManagerServiceTest {
         String sessionId = "sess-evict";
         service.processSample(sessionId, "right", FSRSampleDto.builder().timestampMs(0.0).p0(20.0).build());
         assertDoesNotThrow(() -> service.clearBuffer(sessionId, "right"));
+    }
+
+    @Test
+    @DisplayName("Redis integration: syncs buffer metadata, restores stepId, and pushes segmented step to Redis queue")
+    @SuppressWarnings("unchecked")
+    void testRedisBufferSyncAndFootstepQueue() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        ListOperations<String, String> listOps = mock(ListOperations.class);
+
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        when(redisTemplate.opsForList()).thenReturn(listOps);
+        when(hashOps.get("insole:buffer:sess-redis:right:meta", "stepId")).thenReturn("4");
+
+        BufferManagerService redisService = new BufferManagerService(restTemplate, redisTemplate, new ObjectMapper());
+        ReflectionTestUtils.setField(redisService, "customerServiceUrl", "http://localhost:8082");
+
+        // Heel strike -> restores stepId=4 from Redis and increments to stepId=5
+        redisService.processSample("sess-redis", "right", FSRSampleDto.builder().timestampMs(0.0).p0(25.0).build());
+
+        for (int i = 0; i < 14; i++) {
+            redisService.processSample("sess-redis", "right",
+                    FSRSampleDto.builder().timestampMs(20.0 + i * 20.0).p0(120.0).build());
+        }
+
+        // Toe off (2 low pressure samples)
+        redisService.processSample("sess-redis", "right", FSRSampleDto.builder().timestampMs(300.0).p0(1.0).build());
+        Optional<FootstepRawDataDto> stepOpt = redisService.processSample("sess-redis", "right",
+                FSRSampleDto.builder().timestampMs(320.0).p0(1.0).build());
+
+        assertTrue(stepOpt.isPresent());
+        assertEquals(5, stepOpt.get().getStepId());
+        verify(listOps, times(1)).leftPush(eq("insole:queue:footsteps"), anyString());
+        verify(listOps, times(1)).trim("insole:queue:footsteps", 0, BufferManagerService.MAX_FOOTSTEP_QUEUE_SIZE - 1);
+
+        redisService.clearBuffer("sess-redis", "right");
+        verify(redisTemplate, times(1)).delete("insole:buffer:sess-redis:right:meta");
     }
 }

@@ -157,8 +157,7 @@ public class UserAuthController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(Map.of(
                             "message",
-                            "Hồ sơ bệnh nhân " + customer.getFullName() + " đã được kích hoạt với tài khoản '"
-                                    + existingAccount.get().getUsername() + "'. Vui lòng chuyển sang tab Đăng nhập."
+                            "Hồ sơ bệnh nhân này đã được kích hoạt trước đó. Vui lòng chuyển sang tab Đăng nhập hoặc liên hệ phòng khám."
                     ));
         }
 
@@ -178,22 +177,17 @@ public class UserAuthController {
 
     private Optional<CustomerEntity> findMatchingPatientRecord(String identifier) {
         String normalizedInputPhone = normalizePhone(identifier);
+        Optional<CustomerEntity> indexedMatch = customerRepository.findByActivationIdentifier(
+                identifier,
+                normalizedInputPhone.isEmpty() ? "__NO_PHONE__" : normalizedInputPhone
+        );
+        if (indexedMatch != null && indexedMatch.isPresent()) {
+            return indexedMatch;
+        }
 
-        return customerRepository.findAll().stream()
-                .filter(c -> {
-                    if (c.getId() != null && c.getId().equalsIgnoreCase(identifier)) {
-                        return true;
-                    }
-                    if (c.getEmail() != null && c.getEmail().equalsIgnoreCase(identifier)) {
-                        return true;
-                    }
-                    if (c.getPhoneNumber() != null && !normalizedInputPhone.isEmpty()) {
-                        String dbPhone = normalizePhone(c.getPhoneNumber());
-                        return dbPhone.equals(normalizedInputPhone);
-                    }
-                    return false;
-                })
-                .findFirst();
+        return customerRepository.findById(identifier)
+                .or(() -> customerRepository.findByEmail(identifier))
+                .or(() -> customerRepository.findByPhoneNumber(identifier));
     }
 
     private String normalizePhone(String phone) {

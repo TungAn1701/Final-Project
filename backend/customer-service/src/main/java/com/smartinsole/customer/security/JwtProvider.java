@@ -48,4 +48,13 @@ public class JwtProvider {
                 .getPayload();
         return claims.get("role", String.class);
     }
+
+    public String getCustomerIdFromToken(String token) {
+        Claims claims = Jwts.parser()
+                .verifyWith(getSigningKey())
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+        return claims.get("customerId", String.class);
+    }
 }

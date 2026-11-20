@@ -4,8 +4,15 @@ server:
 spring:
   application:
     name: api-gateway
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2000ms
   cloud:
     gateway:
+      default-filters:
+        - RemoveRequestHeader=X-Internal-Service-Key
       routes:
         # 1. Ingestion Microservice Route
         - id: ingestion-service-route
@@ -43,7 +50,10 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOrigins: "*"
+            allowedOriginPatterns:
+              - "${CORS_ALLOWED_ORIGIN_1:http://localhost:5173}"
+              - "${CORS_ALLOWED_ORIGIN_2:http://localhost:3000}"
+              - "${CORS_ALLOWED_ORIGIN_3:http://127.0.0.1:5173}"
             allowedMethods:
               - GET
               - POST
@@ -64,7 +74,7 @@ springdoc:
         url: /v3/api-docs
 
 jwt:
-  secret: "SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!"
+  secret: "${JWT_SECRET:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}"
   expirationMs: 86400000 # 24 hours
 
 management:

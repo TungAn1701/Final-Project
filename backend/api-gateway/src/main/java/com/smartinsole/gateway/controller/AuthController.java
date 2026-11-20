@@ -1,6 +1,7 @@
 package com.smartinsole.gateway.controller;
 
 import com.smartinsole.gateway.security.JwtUtils;
+import com.smartinsole.gateway.security.RedisTokenBlacklistService;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -8,16 +9,20 @@ import lombok.NoArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -27,27 +32,55 @@ import java.util.Set;
 public class AuthController {
 
     public static final int MIN_PASSWORD_LENGTH = 8;
+    public static final int MAX_LOGIN_ATTEMPTS_PER_MINUTE = 15;
+    public static final int MAX_REGISTER_ATTEMPTS_PER_MINUTE = 10;
+
+    private static final Map<String, String> FALLBACK_USER_ROLES = Map.of(
+            "admin", "ADMIN",
+            "dr_nguyen", "CLINICIAN",
+            "tech_tran", "TECHNICIAN",
+            "patient_le", "CUSTOMER",
+            "customer", "CUSTOMER"
+    );
+
+    private static final Map<String, String> FALLBACK_USER_CUSTOMER_IDS = Map.of(
+            "patient_le", "CUST-8801",
+            "customer", "CUST-8801"
+    );
 
     private final JwtUtils jwtUtils;
     private final WebClient webClient;
+    private final RedisTokenBlacklistService blacklistService;
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
     private final String defaultPasswordHash = passwordEncoder.encode("password123");
+
+    @Value("${auth.fallback.enabled:false}")
+    private boolean fallbackEnabled = false;
 
     @Autowired
     public AuthController(
             JwtUtils jwtUtils,
-            @Value("${CUSTOMER_SERVICE_URL:http://localhost:8082}") String customerServiceUrl
+            @Value("${CUSTOMER_SERVICE_URL:http://localhost:8082}") String customerServiceUrl,
+            @Autowired(required = false) RedisTokenBlacklistService blacklistService
     ) {
         this.jwtUtils = jwtUtils;
         this.webClient = WebClient.builder()
                 .baseUrl(customerServiceUrl)
                 .build();
+        this.blacklistService = blacklistService;
     }
 
     // Secondary constructor for unit testing
     public AuthController(JwtUtils jwtUtils) {
         this.jwtUtils = jwtUtils;
         this.webClient = null;
+        this.blacklistService = null;
+    }
+
+    public AuthController(JwtUtils jwtUtils, RedisTokenBlacklistService blacklistService) {
+        this.jwtUtils = jwtUtils;
+        this.webClient = null;
+        this.blacklistService = blacklistService;
     }
 
     @Data
@@ -83,10 +116,17 @@ public class AuthController {
         private String message;
     }
 
-    private static final Set<String> ALLOWED_ROLES = Set.of("CLINICIAN", "TECHNICIAN", "CUSTOMER", "PATIENT", "ADMIN");
+    private static final Set<String> ALLOWED_ROLES = Set.of("ADMIN", "CLINICIAN", "TECHNICIAN", "CUSTOMER", "PATIENT");
+
+    public Mono<ResponseEntity<AuthResponse>> login(LoginRequest req) {
+        return login(req, null);
+    }
 
     @PostMapping("/api/v1/auth/login")
-    public Mono<ResponseEntity<AuthResponse>> login(@RequestBody(required = false) LoginRequest req) {
+    public Mono<ResponseEntity<AuthResponse>> login(
+            @RequestBody(required = false) LoginRequest req,
+            ServerHttpRequest httpRequest
+    ) {
         if (req == null || req.getUsername() == null || req.getUsername().trim().isEmpty()
                 || req.getPassword() == null || req.getPassword().trim().isEmpty()) {
             return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
@@ -102,58 +142,89 @@ public class AuthController {
                     .body(AuthResponse.builder().message("Mật khẩu phải có độ dài tối thiểu 8 ký tự.").build()));
         }
 
-        String reqRole = req.getRole() != null ? req.getRole().toUpperCase() : "CLINICIAN";
+        String reqRole = req.getRole() != null ? req.getRole().trim().toUpperCase() : "";
         if ("PATIENT".equals(reqRole)) {
             reqRole = "CUSTOMER";
         }
-        if (!ALLOWED_ROLES.contains(reqRole)) {
+        if (!reqRole.isEmpty() && !ALLOWED_ROLES.contains(reqRole)) {
             return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(AuthResponse.builder().message("Vai trò đăng nhập không hợp lệ.").build()));
         }
 
         final String normalizedRole = reqRole;
+        final String rateLimitKey = buildRateLimitKey("login", username, httpRequest);
 
-        // If WebClient is configured, verify credentials against BCrypt hash in customer-service DB
-        if (webClient != null) {
-            Map<String, String> verifyPayload = Map.of(
-                    "username", username,
-                    "password", password,
-                    "role", normalizedRole
-            );
+        Mono<Boolean> rateLimitMono = blacklistService != null
+                ? blacklistService.checkRateLimit(rateLimitKey, MAX_LOGIN_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1))
+                : Mono.just(true);
 
-            return webClient.post()
-                    .uri("/api/v1/users/auth/verify")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(verifyPayload)
-                    .exchangeToMono(clientResp -> {
-                        HttpStatusCode status = clientResp.statusCode();
-                        if (status.is2xxSuccessful()) {
+        return rateLimitMono.flatMap(allowed -> {
+            if (Boolean.FALSE.equals(allowed)) {
+                return Mono.just(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                        .body(AuthResponse.builder()
+                                .message("Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau 1 phút.")
+                                .build()));
+            }
+
+            // If WebClient is configured, verify credentials against BCrypt hash in customer-service DB
+            if (webClient != null) {
+                Map<String, String> verifyPayload = Map.of(
+                        "username", username,
+                        "password", password,
+                        "role", normalizedRole
+                );
+
+                return webClient.post()
+                        .uri("/api/v1/users/auth/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue(verifyPayload)
+                        .exchangeToMono(clientResp -> {
+                            HttpStatusCode status = clientResp.statusCode();
+                            if (status.is2xxSuccessful()) {
+                                Mono<Boolean> resetMono = blacklistService != null
+                                        ? blacklistService.resetRateLimit(rateLimitKey)
+                                        : Mono.just(true);
+                                return resetMono.then(
+                                        clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
+                                                .map(body -> {
+                                                    String dbUser = String.valueOf(body.getOrDefault("username", username));
+                                                    String dbRole = String.valueOf(body.getOrDefault("role", normalizedRole));
+                                                    String displayName = body.get("displayName") != null
+                                                            ? String.valueOf(body.get("displayName")) : null;
+                                                    String customerId = body.get("customerId") != null
+                                                            ? String.valueOf(body.get("customerId")) : null;
+
+                                                    return ResponseEntity.ok(buildAuthResponse(dbUser, dbRole, displayName, customerId));
+                                                })
+                                );
+                            }
                             return clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                                    .map(body -> {
-                                        String dbUser = String.valueOf(body.getOrDefault("username", username));
-                                        String dbRole = String.valueOf(body.getOrDefault("role", normalizedRole));
-                                        String displayName = body.get("displayName") != null
-                                                ? String.valueOf(body.get("displayName")) : null;
-                                        String customerId = body.get("customerId") != null
-                                                ? String.valueOf(body.get("customerId")) : null;
-
-                                        return ResponseEntity.ok(buildAuthResponse(dbUser, dbRole, displayName, customerId));
+                                    .defaultIfEmpty(Map.of())
+                                    .map(errBody -> {
+                                        String msg = errBody.get("message") != null
+                                                ? String.valueOf(errBody.get("message"))
+                                                : "Tài khoản hoặc mật khẩu không chính xác.";
+                                        return ResponseEntity.status(status)
+                                                .body(AuthResponse.builder().message(msg).build());
                                     });
-                        }
-                        return clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                                .defaultIfEmpty(Map.of())
-                                .map(errBody -> {
-                                    String msg = errBody.get("message") != null
-                                            ? String.valueOf(errBody.get("message"))
-                                            : "Tài khoản hoặc mật khẩu không chính xác.";
-                                    return ResponseEntity.status(status)
-                                            .body(AuthResponse.builder().message(msg).build());
-                                });
-                    })
-                    .onErrorResume(ex -> fallbackVerifyBcrypt(username, password, normalizedRole));
-        }
+                        })
+                        .onErrorResume(ex -> {
+                            if (fallbackEnabled) {
+                                return fallbackVerifyBcrypt(username, password, normalizedRole, rateLimitKey);
+                            }
+                            return Mono.just(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                                    .body(AuthResponse.builder()
+                                            .message("Dịch vụ xác thực đang tạm thời gián đoạn. Vui lòng thử lại sau.")
+                                            .build()));
+                        });
+            }
 
-        return fallbackVerifyBcrypt(username, password, normalizedRole);
+            return fallbackVerifyBcrypt(username, password, normalizedRole, rateLimitKey);
+        });
+    }
+
+    public Mono<ResponseEntity<AuthResponse>> registerPatient(RegisterPatientRequest req) {
+        return registerPatient(req, null);
     }
 
     /**
@@ -161,7 +232,10 @@ public class AuthController {
      * already created by a Clinician or Technician.
      */
     @PostMapping("/api/v1/auth/register-patient")
-    public Mono<ResponseEntity<AuthResponse>> registerPatient(@RequestBody(required = false) RegisterPatientRequest req) {
+    public Mono<ResponseEntity<AuthResponse>> registerPatient(
+            @RequestBody(required = false) RegisterPatientRequest req,
+            ServerHttpRequest httpRequest
+    ) {
         if (req == null
                 || req.getIdentifier() == null || req.getIdentifier().trim().isEmpty()
                 || req.getUsername() == null || req.getUsername().trim().isEmpty()
@@ -184,50 +258,93 @@ public class AuthController {
                     .body(AuthResponse.builder().message("Dịch vụ xác thực hồ sơ đang tạm ngắt.").build()));
         }
 
-        Map<String, String> payload = Map.of(
-                "identifier", req.getIdentifier().trim(),
-                "username", req.getUsername().trim(),
-                "password", req.getPassword().trim()
-        );
+        final String rateLimitKey = buildRateLimitKey("register", req.getIdentifier().trim(), httpRequest);
+        Mono<Boolean> rateLimitMono = blacklistService != null
+                ? blacklistService.checkRateLimit(rateLimitKey, MAX_REGISTER_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1))
+                : Mono.just(true);
 
-        return webClient.post()
-                .uri("/api/v1/users/auth/register-patient")
-                .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(payload)
-                .exchangeToMono(clientResp -> {
-                    HttpStatusCode status = clientResp.statusCode();
-                    if (status.is2xxSuccessful()) {
+        return rateLimitMono.flatMap(allowed -> {
+            if (Boolean.FALSE.equals(allowed)) {
+                return Mono.just(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                        .body(AuthResponse.builder()
+                                .message("Quá nhiều yêu cầu kích hoạt hồ sơ. Vui lòng thử lại sau 1 phút.")
+                                .build()));
+            }
+
+            Map<String, String> payload = Map.of(
+                    "identifier", req.getIdentifier().trim(),
+                    "username", req.getUsername().trim(),
+                    "password", req.getPassword().trim()
+            );
+
+            return webClient.post()
+                    .uri("/api/v1/users/auth/register-patient")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(payload)
+                    .exchangeToMono(clientResp -> {
+                        HttpStatusCode status = clientResp.statusCode();
+                        if (status.is2xxSuccessful()) {
+                            return clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
+                                    .map(body -> {
+                                        String dbUser = String.valueOf(body.getOrDefault("username", req.getUsername().trim()));
+                                        String dbRole = String.valueOf(body.getOrDefault("role", "CUSTOMER"));
+                                        String displayName = body.get("displayName") != null
+                                                ? String.valueOf(body.get("displayName")) : null;
+                                        String customerId = body.get("customerId") != null
+                                                ? String.valueOf(body.get("customerId")) : null;
+
+                                        return ResponseEntity.status(HttpStatus.CREATED)
+                                                .body(buildAuthResponse(dbUser, dbRole, displayName, customerId));
+                                    });
+                        }
                         return clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                                .map(body -> {
-                                    String dbUser = String.valueOf(body.getOrDefault("username", req.getUsername().trim()));
-                                    String dbRole = String.valueOf(body.getOrDefault("role", "CUSTOMER"));
-                                    String displayName = body.get("displayName") != null
-                                            ? String.valueOf(body.get("displayName")) : null;
-                                    String customerId = body.get("customerId") != null
-                                            ? String.valueOf(body.get("customerId")) : null;
-
-                                    return ResponseEntity.status(HttpStatus.CREATED)
-                                            .body(buildAuthResponse(dbUser, dbRole, displayName, customerId));
+                                .defaultIfEmpty(Map.of())
+                                .map(errBody -> {
+                                    String msg = errBody.get("message") != null
+                                            ? String.valueOf(errBody.get("message"))
+                                            : "Không thể kích hoạt tài khoản bệnh nhân.";
+                                    return ResponseEntity.status(status)
+                                            .body(AuthResponse.builder().message(msg).build());
                                 });
-                    }
-                    return clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                            .defaultIfEmpty(Map.of())
-                            .map(errBody -> {
-                                String msg = errBody.get("message") != null
-                                        ? String.valueOf(errBody.get("message"))
-                                        : "Không thể kích hoạt tài khoản bệnh nhân.";
-                                return ResponseEntity.status(status)
-                                        .body(AuthResponse.builder().message(msg).build());
-                            });
-                });
+                    });
+        });
     }
 
-    private Mono<ResponseEntity<AuthResponse>> fallbackVerifyBcrypt(String username, String rawPassword, String role) {
-        if (!passwordEncoder.matches(rawPassword, defaultPasswordHash)) {
+    private String buildRateLimitKey(String action, String subject, ServerHttpRequest httpRequest) {
+        if (httpRequest != null) {
+            String forwardedFor = httpRequest.getHeaders().getFirst("X-Forwarded-For");
+            if (forwardedFor != null && !forwardedFor.isBlank()) {
+                String clientIp = forwardedFor.split(",")[0].trim();
+                return action + ":" + clientIp + ":" + subject;
+            }
+            InetSocketAddress remoteAddr = httpRequest.getRemoteAddress();
+            if (remoteAddr != null && remoteAddr.getAddress() != null) {
+                return action + ":" + remoteAddr.getAddress().getHostAddress() + ":" + subject;
+            }
+        }
+        return action + ":" + subject;
+    }
+
+    private Mono<ResponseEntity<AuthResponse>> fallbackVerifyBcrypt(
+            String username,
+            String rawPassword,
+            String role,
+            String rateLimitKey
+    ) {
+        String assignedRole = FALLBACK_USER_ROLES.get(username.toLowerCase());
+        if (assignedRole == null || !passwordEncoder.matches(rawPassword, defaultPasswordHash)) {
             return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(AuthResponse.builder().message("Tài khoản hoặc mật khẩu không chính xác.").build()));
         }
-        return Mono.just(ResponseEntity.ok(buildAuthResponse(username, role, null, null)));
+        if (role != null && !role.isBlank() && !assignedRole.equalsIgnoreCase(role)) {
+            return Mono.just(ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(AuthResponse.builder().message("Tài khoản này không thuộc vai trò đã chọn.").build()));
+        }
+        String customerId = FALLBACK_USER_CUSTOMER_IDS.get(username.toLowerCase());
+        Mono<Boolean> resetMono = blacklistService != null
+                ? blacklistService.resetRateLimit(rateLimitKey)
+                : Mono.just(true);
+        return resetMono.thenReturn(ResponseEntity.ok(buildAuthResponse(username, assignedRole, null, customerId)));
     }
 
     private AuthResponse buildAuthResponse(String username, String role, String displayName, String customerId) {
@@ -250,16 +367,58 @@ public class AuthController {
                 .build();
     }
 
+    @PostMapping("/api/v1/auth/logout")
+    public Mono<ResponseEntity<Map<String, Object>>> logout(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authHeader
+    ) {
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("revoked", false, "message", "Missing Bearer token")));
+        }
+
+        String token = authHeader.substring(7).trim();
+        if (!jwtUtils.validateToken(token)) {
+            return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("revoked", false, "message", "Invalid or expired token")));
+        }
+
+        long ttlMs = jwtUtils.getRemainingValidityMs(token);
+        if (blacklistService == null) {
+            return Mono.just(ResponseEntity.ok(Map.of("revoked", true, "mode", "stateless")));
+        }
+
+        return blacklistService.blacklistToken(token, ttlMs)
+                .map(revoked -> ResponseEntity.ok(Map.of(
+                        "revoked", revoked,
+                        "ttlMs", ttlMs
+                )));
+    }
+
     @GetMapping("/api/v1/auth/validate")
     public Mono<ResponseEntity<Map<String, Object>>> validateToken(@RequestParam String token) {
         boolean valid = jwtUtils.validateToken(token);
-        Map<String, Object> res = new HashMap<>();
-        res.put("valid", valid);
-        if (valid) {
+        if (!valid) {
+            Map<String, Object> res = new HashMap<>();
+            res.put("valid", false);
+            return Mono.just(ResponseEntity.ok(res));
+        }
+
+        Mono<Boolean> blacklistedMono = blacklistService != null
+                ? blacklistService.isBlacklisted(token)
+                : Mono.just(false);
+
+        return blacklistedMono.map(isBlacklisted -> {
+            Map<String, Object> res = new HashMap<>();
+            if (Boolean.TRUE.equals(isBlacklisted)) {
+                res.put("valid", false);
+                res.put("revoked", true);
+                return ResponseEntity.ok(res);
+            }
+            res.put("valid", true);
             res.put("username", jwtUtils.getUsernameFromToken(token));
             res.put("role", jwtUtils.getRoleFromToken(token));
-        }
-        return Mono.just(ResponseEntity.ok(res));
+            return ResponseEntity.ok(res);
+        });
     }
 
     @GetMapping("/health")

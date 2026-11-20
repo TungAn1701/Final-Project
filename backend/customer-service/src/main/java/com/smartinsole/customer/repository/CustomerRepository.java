@@ -20,4 +20,13 @@ public interface CustomerRepository extends JpaRepository<CustomerEntity, String
            "OR LOWER(c.phoneNumber) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
            "OR LOWER(c.email) LIKE LOWER(CONCAT('%', :keyword, '%'))")
     List<CustomerEntity> searchCustomers(@Param("keyword") String keyword);
+
+    @Query("SELECT c FROM CustomerEntity c WHERE LOWER(c.id) = LOWER(:identifier) " +
+           "OR LOWER(c.email) = LOWER(:identifier) " +
+           "OR c.phoneNumber = :identifier " +
+           "OR REPLACE(REPLACE(c.phoneNumber, ' ', ''), '-', '') = :normalizedPhone")
+    Optional<CustomerEntity> findByActivationIdentifier(
+            @Param("identifier") String identifier,
+            @Param("normalizedPhone") String normalizedPhone
+    );
 }

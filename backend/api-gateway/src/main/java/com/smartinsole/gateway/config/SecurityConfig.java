@@ -29,7 +29,6 @@ public class SecurityConfig {
                         .pathMatchers(HttpMethod.OPTIONS).permitAll()
                         .pathMatchers("/api/v1/auth/**").permitAll()
                         .pathMatchers("/health", "/actuator/**").permitAll()
-                        .pathMatchers("/ws/**").permitAll()
                         // Swagger UI & OpenAPI Docs paths
                         .pathMatchers(
                                 "/v3/api-docs/**",
@@ -38,6 +37,25 @@ public class SecurityConfig {
                                 "/swagger-ui.html",
                                 "/webjars/**"
                         ).permitAll()
+                        // WebSocket stream requires valid JWT authentication (via Header or ?token= query param)
+                        .pathMatchers("/ws/**").authenticated()
+                        // RBAC enforcement on Customer & Patient endpoints
+                        .pathMatchers(HttpMethod.DELETE, "/api/v1/customers/**", "/api/v1/patients/**")
+                        .hasAnyRole("CLINICIAN", "ADMIN")
+                        .pathMatchers(HttpMethod.POST, "/api/v1/customers", "/api/v1/customers/**", "/api/v1/patients", "/api/v1/patients/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN")
+                        .pathMatchers(HttpMethod.PUT, "/api/v1/customers/**", "/api/v1/patients/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN")
+                        .pathMatchers(HttpMethod.GET, "/api/v1/customers", "/api/v1/patients", "/api/v1/sessions")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN")
+                        .pathMatchers(HttpMethod.GET, "/api/v1/customers/**", "/api/v1/patients/**", "/api/v1/sessions/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "CUSTOMER", "ADMIN")
+                        .pathMatchers(HttpMethod.POST, "/api/v1/sessions", "/api/v1/sessions/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "CUSTOMER", "ADMIN")
+                        .pathMatchers(HttpMethod.PUT, "/api/v1/sessions/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "CUSTOMER", "ADMIN")
+                        .pathMatchers("/api/v1/ingest/**")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "CUSTOMER", "ADMIN")
                         .anyExchange().authenticated()
                 )
                 .addFilterAt(jwtFilter, SecurityWebFiltersOrder.AUTHENTICATION)
