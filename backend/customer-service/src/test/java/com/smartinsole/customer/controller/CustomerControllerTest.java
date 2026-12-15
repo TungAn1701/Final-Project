@@ -189,6 +189,18 @@ class CustomerControllerTest {
         // Accessing own profile CUST-8801 -> 200 OK
         when(customerRepository.findById("CUST-8801")).thenReturn(Optional.of(createSampleEntity("CUST-8801", "Lê Hoàng Nam")));
         assertEquals(HttpStatus.OK, controller.getCustomer("CUST-8801").getStatusCode());
+
+        // Updating another patient CUST-8802 -> 403 FORBIDDEN
+        CustomerDto selfUpdate = CustomerDto.builder().weightKg(72.5).heightCm(176.0).shoeSizeEu(42.5).build();
+        assertEquals(HttpStatus.FORBIDDEN, controller.updateCustomer("CUST-8802", selfUpdate).getStatusCode());
+
+        // Updating own biometric profile CUST-8801 -> 200 OK
+        when(customerRepository.save(any(CustomerEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        ResponseEntity<CustomerDto> ownUpdateResp = controller.updateCustomer("CUST-8801", selfUpdate);
+        assertEquals(HttpStatus.OK, ownUpdateResp.getStatusCode());
+        assertEquals(72.5, ownUpdateResp.getBody().getWeightKg());
+        assertEquals(176.0, ownUpdateResp.getBody().getHeightCm());
+        assertEquals(42.5, ownUpdateResp.getBody().getShoeSizeEu());
         SecurityContextHolder.clearContext();
     }
 }

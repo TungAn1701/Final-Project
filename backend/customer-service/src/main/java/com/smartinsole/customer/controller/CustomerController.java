@@ -142,10 +142,10 @@ public class CustomerController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
-    // 4. Update Customer Profile
+    // 4. Update Customer Profile (staff can update any; CUSTOMER can only update their own profile)
     @PutMapping({"/api/v1/customers/{id}", "/api/v1/patients/{id}"})
     public ResponseEntity<CustomerDto> updateCustomer(@PathVariable String id, @RequestBody CustomerDto dto) {
-        if (hasRole("CUSTOMER")) {
+        if (isCustomerAccessDenied(id)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         return customerRepository.findById(id).map(existing -> {

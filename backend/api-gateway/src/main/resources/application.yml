@@ -32,6 +32,12 @@ spring:
           predicates:
             - Path=/api/v1/customers/**, /api/v1/patients/**, /api/v1/sessions/**
 
+        # 3.5 Payment, Orders & Scan Wallet Service Route
+        - id: payment-service-route
+          uri: ${PAYMENT_SERVICE_URL:http://localhost:8083}
+          predicates:
+            - Path=/api/v1/orders/**, /api/v1/payments/**, /api/v1/wallet/**
+
         # 4. OpenAPI Docs Routes for Swagger UI Aggregation
         - id: ingestion-docs-route
           uri: ${INGESTION_SERVICE_URL:http://localhost:8081}
@@ -46,6 +52,13 @@ spring:
             - Path=/api-docs/customer/**
           filters:
             - RewritePath=/api-docs/customer(?<segment>.*), /v3/api-docs${segment}
+
+        - id: payment-docs-route
+          uri: ${PAYMENT_SERVICE_URL:http://localhost:8083}
+          predicates:
+            - Path=/api-docs/payment/**
+          filters:
+            - RewritePath=/api-docs/payment(?<segment>.*), /v3/api-docs${segment}
 
       globalcors:
         cors-configurations:
@@ -70,12 +83,18 @@ springdoc:
         url: /api-docs/customer
       - name: Sensor Ingestion Service
         url: /api-docs/ingestion
+      - name: Payment & Scan Wallet Service
+        url: /api-docs/payment
       - name: Gateway Auth Service
         url: /v3/api-docs
 
 jwt:
   secret: "${JWT_SECRET:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}"
   expirationMs: 86400000 # 24 hours
+
+internal:
+  service:
+    key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
 
 management:
   endpoints:

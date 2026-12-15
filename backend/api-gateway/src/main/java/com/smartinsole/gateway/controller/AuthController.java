@@ -57,6 +57,9 @@ public class AuthController {
     @Value("${auth.fallback.enabled:false}")
     private boolean fallbackEnabled = false;
 
+    @Value("${internal.service.key:smart-insole-internal-service-secret}")
+    private String internalServiceKey = "smart-insole-internal-service-secret";
+
     @Autowired
     public AuthController(
             JwtUtils jwtUtils,
@@ -70,7 +73,7 @@ public class AuthController {
         this.blacklistService = blacklistService;
     }
 
-    // Secondary constructor for unit testing
+    // Secondary constructors for unit testing
     public AuthController(JwtUtils jwtUtils) {
         this.jwtUtils = jwtUtils;
         this.webClient = null;
@@ -89,15 +92,17 @@ public class AuthController {
     public static class LoginRequest {
         private String username;
         private String password;
-        private String role; // "CLINICIAN", "TECHNICIAN", "CUSTOMER"
+        private String role; // "ADMIN", "CLINICIAN", "TECHNICIAN", "CUSTOMER"
     }
 
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
-    public static class RegisterPatientRequest {
-        private String identifier; // Phone number or Customer ID added by Clinician/Technician
+    @Builder
+    public static class RegisterRequest {
+        private String fullName;
         private String username;
+        private String contact; // 10-digit VN phone number or Email
         private String password;
     }
 
@@ -136,7 +141,6 @@ public class AuthController {
         String username = req.getUsername().trim();
         String password = req.getPassword().trim();
 
-        // Enforce password minimum length >= 8 characters
         if (password.length() < MIN_PASSWORD_LENGTH) {
             return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(AuthResponse.builder().message("Mật khẩu phải có độ dài tối thiểu 8 ký tự.").build()));
@@ -166,7 +170,6 @@ public class AuthController {
                                 .build()));
             }
 
-            // If WebClient is configured, verify credentials against BCrypt hash in customer-service DB
             if (webClient != null) {
                 Map<String, String> verifyPayload = Map.of(
                         "username", username,
@@ -176,6 +179,7 @@ public class AuthController {
 
                 return webClient.post()
                         .uri("/api/v1/users/auth/verify")
+                        .header("X-Internal-Service-Key", internalServiceKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(verifyPayload)
                         .exchangeToMono(clientResp -> {
@@ -223,42 +227,37 @@ public class AuthController {
         });
     }
 
-    public Mono<ResponseEntity<AuthResponse>> registerPatient(RegisterPatientRequest req) {
-        return registerPatient(req, null);
+    public Mono<ResponseEntity<AuthResponse>> register(RegisterRequest req) {
+        return register(req, null);
     }
 
     /**
-     * Model 1: Patient Account Registration / Activation by matching Phone Number or Patient ID
-     * already created by a Clinician or Technician.
+     * Standard self-service customer account registration with strong password enforcement and Redis rate limiting.
      */
-    @PostMapping("/api/v1/auth/register-patient")
-    public Mono<ResponseEntity<AuthResponse>> registerPatient(
-            @RequestBody(required = false) RegisterPatientRequest req,
+    @PostMapping("/api/v1/auth/register")
+    public Mono<ResponseEntity<AuthResponse>> register(
+            @RequestBody(required = false) RegisterRequest req,
             ServerHttpRequest httpRequest
     ) {
         if (req == null
-                || req.getIdentifier() == null || req.getIdentifier().trim().isEmpty()
-                || req.getUsername() == null || req.getUsername().trim().isEmpty()
-                || req.getPassword() == null || req.getPassword().trim().isEmpty()) {
+                || isBlank(req.getFullName())
+                || isBlank(req.getUsername())
+                || isBlank(req.getContact())
+                || isBlank(req.getPassword())) {
             return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(AuthResponse.builder()
-                            .message("Vui lòng nhập đầy đủ Số điện thoại/Mã bệnh nhân, tên đăng nhập và mật khẩu.")
+                            .message("Vui lòng nhập đầy đủ Họ tên, Tên đăng nhập, Số điện thoại/Email và Mật khẩu.")
                             .build()));
         }
 
-        if (req.getPassword().trim().length() < MIN_PASSWORD_LENGTH) {
+        if (!isStrongPassword(req.getPassword())) {
             return Mono.just(ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(AuthResponse.builder()
-                            .message("Mật khẩu phải có độ dài tối thiểu 8 ký tự.")
+                            .message("Mật khẩu phải dài tối thiểu 8 ký tự, gồm ít nhất 1 chữ hoa, 1 chữ thường và 1 chữ số.")
                             .build()));
         }
 
-        if (webClient == null) {
-            return Mono.just(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                    .body(AuthResponse.builder().message("Dịch vụ xác thực hồ sơ đang tạm ngắt.").build()));
-        }
-
-        final String rateLimitKey = buildRateLimitKey("register", req.getIdentifier().trim(), httpRequest);
+        final String rateLimitKey = buildRateLimitKey("register", req.getUsername().trim(), httpRequest);
         Mono<Boolean> rateLimitMono = blacklistService != null
                 ? blacklistService.checkRateLimit(rateLimitKey, MAX_REGISTER_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1))
                 : Mono.just(true);
@@ -267,18 +266,25 @@ public class AuthController {
             if (Boolean.FALSE.equals(allowed)) {
                 return Mono.just(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                         .body(AuthResponse.builder()
-                                .message("Quá nhiều yêu cầu kích hoạt hồ sơ. Vui lòng thử lại sau 1 phút.")
+                                .message("Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 1 phút.")
                                 .build()));
             }
 
+            if (webClient == null) {
+                return Mono.just(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                        .body(AuthResponse.builder().message("Dịch vụ đăng ký tài khoản đang tạm ngắt.").build()));
+            }
+
             Map<String, String> payload = Map.of(
-                    "identifier", req.getIdentifier().trim(),
+                    "fullName", req.getFullName().trim(),
                     "username", req.getUsername().trim(),
-                    "password", req.getPassword().trim()
+                    "contact", req.getContact().trim(),
+                    "password", req.getPassword()
             );
 
             return webClient.post()
-                    .uri("/api/v1/users/auth/register-patient")
+                    .uri("/api/v1/users/auth/register")
+                    .header("X-Internal-Service-Key", internalServiceKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .bodyValue(payload)
                     .exchangeToMono(clientResp -> {
@@ -289,7 +295,7 @@ public class AuthController {
                                         String dbUser = String.valueOf(body.getOrDefault("username", req.getUsername().trim()));
                                         String dbRole = String.valueOf(body.getOrDefault("role", "CUSTOMER"));
                                         String displayName = body.get("displayName") != null
-                                                ? String.valueOf(body.get("displayName")) : null;
+                                                ? String.valueOf(body.get("displayName")) : req.getFullName().trim();
                                         String customerId = body.get("customerId") != null
                                                 ? String.valueOf(body.get("customerId")) : null;
 
@@ -302,12 +308,35 @@ public class AuthController {
                                 .map(errBody -> {
                                     String msg = errBody.get("message") != null
                                             ? String.valueOf(errBody.get("message"))
-                                            : "Không thể kích hoạt tài khoản bệnh nhân.";
+                                            : "Không thể đăng ký tài khoản khách hàng.";
                                     return ResponseEntity.status(status)
                                             .body(AuthResponse.builder().message(msg).build());
                                 });
-                    });
+                    })
+                    .onErrorResume(ex -> Mono.just(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                            .body(AuthResponse.builder()
+                                    .message("Dịch vụ đăng ký đang tạm thời gián đoạn. Vui lòng thử lại sau.")
+                                    .build())));
         });
+    }
+
+    public static boolean isStrongPassword(String password) {
+        if (password == null || password.length() < MIN_PASSWORD_LENGTH) {
+            return false;
+        }
+        boolean hasUpper = false;
+        boolean hasLower = false;
+        boolean hasDigit = false;
+        for (char c : password.toCharArray()) {
+            if (Character.isUpperCase(c)) hasUpper = true;
+            else if (Character.isLowerCase(c)) hasLower = true;
+            else if (Character.isDigit(c)) hasDigit = true;
+        }
+        return hasUpper && hasLower && hasDigit;
+    }
+
+    private boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
     }
 
     private String buildRateLimitKey(String action, String subject, ServerHttpRequest httpRequest) {
@@ -427,7 +456,7 @@ public class AuthController {
         health.put("status", "UP");
         health.put("service", "api-gateway");
         health.put("gatewayPort", 8000);
-        health.put("security", "Spring Security 6 Stateless JWT WebFlux + BCrypt");
+        health.put("security", "Spring Security 6 Stateless JWT WebFlux + BCrypt + Redis Blacklist & Rate Limit");
         return Mono.just(ResponseEntity.ok(health));
     }
 }

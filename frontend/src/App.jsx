@@ -4,20 +4,22 @@ import { AuthProvider, useAuth, ROLES } from './context/AuthContext';
 import { ProtectedRoute } from './components/Common/ProtectedRoute';
 import { ErrorBoundary } from './components/Common/ErrorBoundary';
 import { AppLayout } from './components/Layout/AppLayout';
-import { Login } from './pages/Auth/Login';
+import { LandingPage } from './pages/Landing/LandingPage';
 import { CustomerList } from './pages/Customers/CustomerList';
 import { CustomerDetail } from './pages/Customers/CustomerDetail';
 import { GaitSessions } from './pages/Sessions/GaitSessions';
 import { MyProfile } from './pages/CustomerPortal/MyProfile';
+import { MyScan } from './pages/CustomerPortal/MyScan';
+import { BuyDevice } from './pages/CustomerPortal/BuyDevice';
 import { NotFound } from './pages/NotFound';
 
-// Root index redirector based on current user role (Admin vs Customer)
-const RootRedirector = () => {
+// Public Landing & Auth Route handler
+const PublicLandingRoute = ({ initialAuthOpen = false }) => {
   const { isAuthenticated, isCustomer } = useAuth();
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+  if (isAuthenticated) {
+    return isCustomer ? <Navigate to="/my-profile" replace /> : <Navigate to="/patients" replace />;
   }
-  return isCustomer ? <Navigate to="/my-profile" replace /> : <Navigate to="/patients" replace />;
+  return <LandingPage initialAuthOpen={initialAuthOpen} />;
 };
 
 export function App() {
@@ -26,13 +28,12 @@ export function App() {
       <ErrorBoundary>
         <BrowserRouter>
           <Routes>
-            {/* Unified Public Authentication Route (No Role Selection Required) */}
-            <Route path="/login" element={<Login />} />
+            {/* Public Landing Page & Auth Modal Overlay */}
+            <Route path="/" element={<PublicLandingRoute initialAuthOpen={false} />} />
+            <Route path="/login" element={<PublicLandingRoute initialAuthOpen={true} />} />
 
             {/* Protected Application Layout */}
             <Route element={<AppLayout />}>
-              {/* Root index redirect */}
-              <Route path="/" element={<RootRedirector />} />
 
               {/* Admin Console Routes (Admin / Seller / Clinical Operators) */}
               <Route
@@ -62,12 +63,30 @@ export function App() {
                 }
               />
 
-              {/* Customer / Buyer Sensor & One-Time Measurement Portal Route */}
+              {/* Customer / Buyer Routes: Page 1 (Profile & History) + Page 2 (Dedicated Scan Page) */}
               <Route
                 path="/my-profile"
                 element={
                   <ProtectedRoute allowedRoles={[ROLES.CUSTOMER]}>
                     <MyProfile />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/my-scan"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.CUSTOMER]}>
+                    <MyScan />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/buy-device"
+                element={
+                  <ProtectedRoute allowedRoles={[ROLES.CUSTOMER]}>
+                    <BuyDevice />
                   </ProtectedRoute>
                 }
               />

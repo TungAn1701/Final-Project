@@ -196,4 +196,44 @@ class AuthControllerTest {
         assertEquals("CUSTOMER", custResp.getBody().getRole());
         assertEquals("CUST-8801", custResp.getBody().getCustomerId());
     }
+
+    @Test
+    @DisplayName("Self-registration enforces strong password policy and rejects missing fields")
+    void testRegisterValidationAndStrongPassword() {
+        assertEquals(HttpStatus.BAD_REQUEST, authController.register(null).block().getStatusCode());
+
+        // Weak password (no uppercase) -> 400 BAD_REQUEST
+        AuthController.RegisterRequest weakPwd = AuthController.RegisterRequest.builder()
+                .fullName("Nguyễn Minh Quân")
+                .username("minhquan99")
+                .contact("0912345678")
+                .password("password123")
+                .build();
+        assertEquals(HttpStatus.BAD_REQUEST, authController.register(weakPwd).block().getStatusCode());
+
+        assertTrue(AuthController.isStrongPassword("SoleSense2026"));
+        assertFalse(AuthController.isStrongPassword("weakpass"));
+        assertFalse(AuthController.isStrongPassword("Ab1"));
+    }
+
+    @Test
+    @DisplayName("Self-registration rate limiter returns 429 TOO_MANY_REQUESTS when exceeded")
+    void testRegisterRateLimited() {
+        RedisTokenBlacklistService blacklistService = mock(RedisTokenBlacklistService.class);
+        AuthController controllerWithRedis = new AuthController(jwtUtils, blacklistService);
+
+        when(blacklistService.checkRateLimit(eq("register:spammer01"), anyInt(), any(Duration.class)))
+                .thenReturn(Mono.just(false));
+
+        AuthController.RegisterRequest req = AuthController.RegisterRequest.builder()
+                .fullName("Spam User")
+                .username("spammer01")
+                .contact("0912345678")
+                .password("StrongPass123")
+                .build();
+        ResponseEntity<AuthController.AuthResponse> resp = controllerWithRedis.register(req).block();
+
+        assertNotNull(resp);
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, resp.getStatusCode());
+    }
 }

@@ -11,17 +11,22 @@ import lombok.NoArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/v1/users/auth")
 public class UserAuthController {
 
     public static final int MIN_PASSWORD_LENGTH = 8;
+    private static final Pattern USERNAME_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]{3,40}$");
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^0\\d{9}$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
 
     private final UserRepository userRepository;
     private final CustomerRepository customerRepository;
@@ -49,9 +54,11 @@ public class UserAuthController {
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
-    public static class PatientActivationRequest {
-        private String identifier; // Phone number or Customer ID (e.g. "0988 765 432" or "CUST-8802")
+    @Builder
+    public static class RegisterCustomerRequest {
+        private String fullName;
         private String username;
+        private String contact; // 10-digit VN phone number or email address
         private String password;
     }
 
@@ -97,7 +104,6 @@ public class UserAuthController {
                     .body(Map.of("message", "Tài khoản hoặc mật khẩu không chính xác."));
         }
 
-        // Verify selected portal role matches user's assigned role
         if (!isBlank(req.getRole())) {
             String expectedRole = normalizeRole(req.getRole());
             if (!expectedRole.equalsIgnoreCase(user.getRole())) {
@@ -110,28 +116,38 @@ public class UserAuthController {
     }
 
     /**
-     * Model 1: Activate / Register a Patient account by matching Phone Number or Patient ID
-     * already created in the database by a Clinician or Technician.
+     * Standard self-service customer registration (replaces legacy patient activation).
+     * Atomically creates both CustomerEntity and UserEntity with BCrypt password hash.
      */
-    @PostMapping("/register-patient")
-    public ResponseEntity<?> registerPatientAccount(@RequestBody PatientActivationRequest req) {
-        if (req == null || isBlank(req.getIdentifier()) || isBlank(req.getUsername()) || isBlank(req.getPassword())) {
+    @Transactional
+    @PostMapping("/register")
+    public ResponseEntity<?> registerCustomerAccount(@RequestBody RegisterCustomerRequest req) {
+        if (req == null || isBlank(req.getFullName()) || isBlank(req.getUsername())
+                || isBlank(req.getContact()) || isBlank(req.getPassword())) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("message", "Vui lòng nhập đầy đủ Số điện thoại/Mã bệnh nhân, tên đăng nhập và mật khẩu."));
+                    .body(Map.of("message", "Vui lòng nhập đầy đủ họ tên, tên đăng nhập, liên hệ và mật khẩu."));
         }
 
-        String identifier = req.getIdentifier().trim();
+        String fullName = req.getFullName().trim();
         String username = req.getUsername().trim();
+        String contact = req.getContact().trim();
         String rawPassword = req.getPassword();
 
-        if (username.length() < 3) {
+        if (!USERNAME_PATTERN.matcher(username).matches()) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("message", "Tên đăng nhập phải có ít nhất 3 ký tự."));
+                    .body(Map.of("message", "Tên đăng nhập chỉ gồm 3–40 ký tự chữ, số hoặc '.', '_', '-'."));
         }
 
-        if (rawPassword.length() < MIN_PASSWORD_LENGTH) {
+        boolean isPhone = PHONE_PATTERN.matcher(contact).matches();
+        boolean isEmail = EMAIL_PATTERN.matcher(contact).matches();
+        if (!isPhone && !isEmail) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("message", "Mật khẩu phải có độ dài tối thiểu 8 ký tự."));
+                    .body(Map.of("message", "Thông tin liên hệ phải là Số điện thoại 10 chữ số (bắt đầu bằng 0) hoặc Email hợp lệ."));
+        }
+
+        if (!isStrongPassword(rawPassword)) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("message", "Mật khẩu phải dài tối thiểu 8 ký tự, gồm ít nhất 1 chữ hoa, 1 chữ thường và 1 chữ số."));
         }
 
         if (userRepository.existsByUsernameIgnoreCase(username)) {
@@ -139,59 +155,55 @@ public class UserAuthController {
                     .body(Map.of("message", "Tên đăng nhập này đã được sử dụng. Vui lòng chọn tên khác."));
         }
 
-        // Find pre-existing patient record added by Clinician or Technician
-        Optional<CustomerEntity> matchedCustomer = findMatchingPatientRecord(identifier);
-        if (matchedCustomer.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of(
-                            "message",
-                            "Không tìm thấy hồ sơ bệnh nhân với Số điện thoại hoặc Mã bệnh nhân này. Chỉ bệnh nhân đã được Bác sĩ hoặc Kỹ thuật viên thêm hồ sơ mới có thể kích hoạt tài khoản."
-                    ));
-        }
-
-        CustomerEntity customer = matchedCustomer.get();
-
-        // Check if this patient record already activated an account
-        Optional<UserEntity> existingAccount = userRepository.findByCustomerId(customer.getId());
-        if (existingAccount.isPresent()) {
+        if (isPhone && customerRepository.findByPhoneNumber(contact).isPresent()) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of(
-                            "message",
-                            "Hồ sơ bệnh nhân này đã được kích hoạt trước đó. Vui lòng chuyển sang tab Đăng nhập hoặc liên hệ phòng khám."
-                    ));
+                    .body(Map.of("message", "Số điện thoại này đã được đăng ký tài khoản."));
+        }
+        if (isEmail && customerRepository.findByEmail(contact).isPresent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("message", "Địa chỉ Email này đã được đăng ký tài khoản."));
         }
 
-        // Hash password with BCrypt before persisting to DB
+        String customerId = "CUST-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        CustomerEntity customer = CustomerEntity.builder()
+                .id(customerId)
+                .fullName(fullName)
+                .phoneNumber(isPhone ? contact : null)
+                .email(isEmail ? contact : null)
+                .age(25)
+                .gender("Chưa cập nhật")
+                .shoeSizeEu(40.0)
+                .weightKg(65.0)
+                .heightCm(170.0)
+                .build();
+        CustomerEntity savedCustomer = customerRepository.save(customer);
+
         UserEntity createdUser = UserEntity.builder()
                 .id(UUID.randomUUID().toString())
                 .username(username)
                 .passwordHash(passwordEncoder.encode(rawPassword))
                 .role("CUSTOMER")
-                .displayName("Bệnh nhân: " + customer.getFullName())
-                .customerId(customer.getId())
+                .displayName(fullName)
+                .customerId(savedCustomer.getId())
                 .build();
+        UserEntity savedUser = userRepository.save(createdUser);
 
-        UserEntity saved = userRepository.save(createdUser);
-        return ResponseEntity.status(HttpStatus.CREATED).body(toDto(saved));
+        return ResponseEntity.status(HttpStatus.CREATED).body(toDto(savedUser));
     }
 
-    private Optional<CustomerEntity> findMatchingPatientRecord(String identifier) {
-        String normalizedInputPhone = normalizePhone(identifier);
-        Optional<CustomerEntity> indexedMatch = customerRepository.findByActivationIdentifier(
-                identifier,
-                normalizedInputPhone.isEmpty() ? "__NO_PHONE__" : normalizedInputPhone
-        );
-        if (indexedMatch != null && indexedMatch.isPresent()) {
-            return indexedMatch;
+    public static boolean isStrongPassword(String password) {
+        if (password == null || password.length() < MIN_PASSWORD_LENGTH) {
+            return false;
         }
-
-        return customerRepository.findById(identifier)
-                .or(() -> customerRepository.findByEmail(identifier))
-                .or(() -> customerRepository.findByPhoneNumber(identifier));
-    }
-
-    private String normalizePhone(String phone) {
-        return phone == null ? "" : phone.replaceAll("[^0-9+]", "");
+        boolean hasUpper = false;
+        boolean hasLower = false;
+        boolean hasDigit = false;
+        for (char c : password.toCharArray()) {
+            if (Character.isUpperCase(c)) hasUpper = true;
+            else if (Character.isLowerCase(c)) hasLower = true;
+            else if (Character.isDigit(c)) hasDigit = true;
+        }
+        return hasUpper && hasLower && hasDigit;
     }
 
     private String normalizeRole(String role) {

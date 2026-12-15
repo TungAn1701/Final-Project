@@ -42,9 +42,11 @@ public class SecurityConfig {
                                 "/actuator/**",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
-                                "/swagger-ui.html",
-                                "/api/v1/users/auth/**"
+                                "/swagger-ui.html"
                         ).permitAll()
+                        // Internal auth verification & registration endpoints are strictly restricted to API Gateway (X-Internal-Service-Key)
+                        .requestMatchers("/api/v1/users/auth/**")
+                        .hasRole("SERVICE")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/customers/**", "/api/v1/patients/**")
                         .hasAnyRole("CLINICIAN", "ADMIN", "SERVICE")
                         .requestMatchers(HttpMethod.POST, "/api/v1/customers", "/api/v1/patients")

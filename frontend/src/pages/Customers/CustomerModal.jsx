@@ -29,6 +29,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
     address: '',
     medicalNotes: '',
     sensorCode: '',
+    secondSensorCode: '',
     deviceMac: 'E4:65:B8:1A:2B:3C',
     initialTickets: 1,
   });
@@ -39,7 +40,9 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
 
   useEffect(() => {
     if (customerToEdit) {
-      const boundSensor = verificationStore.getSensorByCustomerId(customerToEdit.id);
+      const boundSensors = verificationStore.getSensorsByCustomerId(customerToEdit.id);
+      const primary = boundSensors[0];
+      const secondary = boundSensors[1];
       setFormData({
         fullName: customerToEdit.fullName || '',
         phoneNumber: customerToEdit.phoneNumber || '',
@@ -51,8 +54,9 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         heightCm: customerToEdit.heightCm || 172.0,
         address: customerToEdit.address || '',
         medicalNotes: customerToEdit.medicalNotes || '',
-        sensorCode: boundSensor?.sensorCode || generateSensorSerial(),
-        deviceMac: boundSensor?.deviceMac || 'E4:65:B8:1A:2B:3C',
+        sensorCode: primary?.sensorCode || generateSensorSerial(),
+        secondSensorCode: secondary?.sensorCode || '',
+        deviceMac: primary?.deviceMac || 'E4:65:B8:1A:2B:3C',
         initialTickets: 0,
       });
     } else {
@@ -68,6 +72,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         address: '',
         medicalNotes: '',
         sensorCode: generateSensorSerial(),
+        secondSensorCode: '',
         deviceMac: 'E4:65:B8:3F:9A:1C',
         initialTickets: 1,
       });
@@ -75,7 +80,6 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
     setError('');
   }, [customerToEdit, isOpen]);
 
-  // Focus management and Escape key to close modal
   useEffect(() => {
     if (!isOpen) return;
 
@@ -98,19 +102,18 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
 
   if (!isOpen) return null;
 
-  // Calculate live BMI
   const heightM = (formData.heightCm || 170) / 100;
   const bmi = (formData.weightKg / (heightM * heightM)).toFixed(1);
 
   const getBmiLabel = (val) => {
     const num = parseFloat(val);
     if (num < 18.5)
-      return { text: 'Thiếu cân', color: 'text-[#38BDF8] bg-[#38BDF8]/15 border-[#38BDF8]/30' };
+      return { text: 'Thiếu cân', color: 'text-sky-700 bg-sky-50 border-sky-200' };
     if (num <= 24.9)
-      return { text: 'Bình thường', color: 'text-[#22C55E] bg-[#22C55E]/15 border-[#22C55E]/30' };
+      return { text: 'Bình thường', color: 'text-emerald-700 bg-emerald-50 border-emerald-200' };
     if (num <= 29.9)
-      return { text: 'Thừa cân', color: 'text-[#FDE68A] bg-[#F59E0B]/15 border-[#F59E0B]/30' };
-    return { text: 'Béo phì', color: 'text-[#FCA5A5] bg-[#EF4444]/15 border-[#EF4444]/30' };
+      return { text: 'Thừa cân', color: 'text-amber-700 bg-amber-50 border-amber-200' };
+    return { text: 'Béo phì', color: 'text-rose-700 bg-rose-50 border-rose-200' };
   };
 
   const handleAddCondition = (condition) => {
@@ -151,7 +154,6 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
           saved = await customerApi.createCustomer(formData);
         }
       } catch {
-        // Offline / local fallback so Admin can still register buyers seamlessly
         saved = {
           ...formData,
           id:
@@ -161,11 +163,11 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         };
       }
 
-      // Bind Sensor Device to Customer & optionally issue initial One-Time Measurement Code(s)
       const sensorRecord = verificationStore.upsertSensorForCustomer(
         saved,
         formData.sensorCode.trim().toUpperCase(),
-        formData.deviceMac.trim()
+        formData.deviceMac.trim(),
+        formData.secondSensorCode.trim().toUpperCase()
       );
 
       let issuedTickets = [];
@@ -173,7 +175,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         issuedTickets = verificationStore.issueTicket({
           customerId: saved.id,
           customerName: saved.fullName,
-          sensorCode: sensorRecord.sensorCode,
+          sensorCode: 'SHARED_WALLET',
           quantity: Number(formData.initialTickets),
         });
       }
@@ -190,7 +192,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-[#0F172A]/80 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="customer-modal-title"
@@ -198,24 +200,24 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         if (e.target === e.currentTarget && !loading) onClose();
       }}
     >
-      <div className="glass-panel rounded-3xl border border-white/15 max-w-2xl w-full overflow-hidden max-h-[92dvh] flex flex-col text-[#F8FAFC]">
+      <div className="bg-white rounded-3xl shadow-2xl border border-teal-100 max-w-2xl w-full overflow-hidden max-h-[92dvh] flex flex-col text-slate-900">
         {/* Modal Header */}
-        <div className="px-6 py-4 bg-[#0F172A]/90 border-b border-white/10 flex items-center justify-between shrink-0">
+        <div className="px-6 py-4 bg-gradient-to-r from-teal-600 to-emerald-600 text-white flex items-center justify-between shrink-0">
           <div>
-            <h3 id="customer-modal-title" className="text-base font-bold font-mono text-[#F8FAFC]">
+            <h3 id="customer-modal-title" className="text-base font-extrabold">
               {customerToEdit
-                ? 'Cập Nhật Người Mua & Mã Cảm Biến'
+                ? 'Cập Nhật Người Mua & Thiết Bị Cảm Biến'
                 : 'Đăng Ký Người Mua Cảm Biến Mới'}
             </h3>
-            <p className="text-xs text-[#94A3B8] mt-0.5">
-              Gắn Mã Cảm Biến chính hãng và cấp Mã Lượt Đo 1 Lần cho khách hàng
+            <p className="text-xs text-teal-50 mt-0.5">
+              Cấp sẵn Mã Thiết Bị vào tài khoản khách (hỗ trợ mua 1 hoặc 2+ thiết bị) và nạp ví lượt quét
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Đóng hộp thoại"
-            className="text-[#94A3B8] hover:text-[#F8FAFC] p-2 rounded-xl hover:bg-white/10 transition cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
+            className="text-teal-50 hover:text-white p-2 rounded-xl hover:bg-white/10 transition cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -227,24 +229,24 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
             <div
               role="alert"
               aria-live="assertive"
-              className="p-3 bg-[#EF4444]/15 border border-[#EF4444]/40 rounded-xl text-[#FCA5A5] text-xs flex items-center"
+              className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs flex items-center"
             >
-              <AlertCircle className="w-4 h-4 mr-2 shrink-0 text-[#EF4444]" aria-hidden="true" />
+              <AlertCircle className="w-4 h-4 mr-2 shrink-0 text-rose-600" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
           {/* Sensor Hardware Binding Block */}
-          <div className="p-4 rounded-2xl bg-[#0F172A] border border-[#22C55E]/35 space-y-3">
-            <div className="flex items-center space-x-2 text-xs font-mono font-bold text-[#22C55E] uppercase tracking-wider">
-              <Cpu className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-              <span>ĐỊNH DANH THIẾT BỊ CẢM BIẾN BÁN RA</span>
+          <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-3">
+            <div className="flex items-center space-x-2 text-xs font-extrabold text-teal-900 uppercase tracking-wider">
+              <Cpu className="w-4 h-4 text-teal-700" aria-hidden="true" />
+              <span>Cấp Mã Thiết Bị Vào Tài Khoản Khách Hàng</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label htmlFor="cust-sensor-code" className="block text-[11px] font-mono font-bold text-[#94A3B8] mb-1">
-                  Mã Cảm Biến (Sensor ID) *
+                <label htmlFor="cust-sensor-code" className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Thiết Bị #1 (Sensor ID) *
                 </label>
                 <input
                   id="cust-sensor-code"
@@ -254,27 +256,43 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                     setFormData({ ...formData, sensorCode: e.target.value.toUpperCase() })
                   }
                   required
-                  className="w-full px-3 py-2 text-xs font-mono font-bold border border-[#38BDF8]/40 rounded-xl bg-[#1B2336] text-[#38BDF8] focus:outline-none focus:border-[#22C55E]"
+                  className="w-full px-3 py-2 text-xs font-mono font-bold border border-teal-300 rounded-xl bg-white text-teal-900 focus:outline-none focus:border-teal-600"
                 />
               </div>
 
               <div>
-                <label htmlFor="cust-mac" className="block text-[11px] font-mono font-bold text-[#94A3B8] mb-1">
-                  Địa Chỉ BLE MAC
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="cust-sensor-code-2" className="block text-[11px] font-bold text-slate-700">
+                    Thiết Bị #2 (Nếu mua 2 chiếc)
+                  </label>
+                  {!formData.secondSensorCode && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({ ...formData, secondSensorCode: generateSensorSerial() })
+                      }
+                      className="text-[10px] font-bold text-teal-700 hover:underline cursor-pointer"
+                    >
+                      + Sinh mã #2
+                    </button>
+                  )}
+                </div>
                 <input
-                  id="cust-mac"
+                  id="cust-sensor-code-2"
                   type="text"
-                  value={formData.deviceMac}
-                  onChange={(e) => setFormData({ ...formData, deviceMac: e.target.value })}
-                  className="w-full px-3 py-2 text-xs font-mono border border-[#475569] rounded-xl bg-[#1B2336] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
+                  value={formData.secondSensorCode}
+                  onChange={(e) =>
+                    setFormData({ ...formData, secondSensorCode: e.target.value.toUpperCase() })
+                  }
+                  placeholder="Để trống nếu mua 1 thiết bị"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:border-teal-600"
                 />
               </div>
 
-              {!customerToEdit && (
+              {!customerToEdit ? (
                 <div>
-                  <label htmlFor="cust-init-tickets" className="block text-[11px] font-mono font-bold text-[#94A3B8] mb-1">
-                    Số Mã Lượt Đo Cấp Kèm
+                  <label htmlFor="cust-init-tickets" className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Số Lượt Quét Ví Chung Cấp Kèm
                   </label>
                   <select
                     id="cust-init-tickets"
@@ -282,13 +300,26 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                     onChange={(e) =>
                       setFormData({ ...formData, initialTickets: Number(e.target.value) })
                     }
-                    className="w-full px-3 py-2 text-xs font-mono font-bold border border-[#22C55E]/40 rounded-xl bg-[#1B2336] text-[#22C55E] focus:outline-none focus:border-[#22C55E]"
+                    className="w-full px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
                   >
-                    <option value={1}>Tặng kèm 1 mã đo (1 lần)</option>
-                    <option value={2}>Cấp kèm 2 mã đo</option>
-                    <option value={3}>Cấp kèm 3 mã đo</option>
-                    <option value={5}>Gói 5 mã đo</option>
+                    <option value={1}>Tặng kèm 1 lượt quét</option>
+                    <option value={2}>Cấp kèm 2 lượt quét</option>
+                    <option value={3}>Cấp kèm 3 lượt quét</option>
+                    <option value={5}>Gói 5 lượt quét</option>
                   </select>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="cust-mac" className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Địa Chỉ BLE MAC
+                  </label>
+                  <input
+                    id="cust-mac"
+                    type="text"
+                    value={formData.deviceMac}
+                    onChange={(e) => setFormData({ ...formData, deviceMac: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
                 </div>
               )}
             </div>
@@ -297,8 +328,8 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
           {/* Row 1: Name and Phone */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="cust-fullname" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
-                Họ và Tên Người Mua Hàng <span className="text-[#EF4444]">*</span>
+              <label htmlFor="cust-fullname" className="block text-xs font-bold text-slate-700 mb-1">
+                Họ và Tên Người Mua Hàng <span className="text-rose-600">*</span>
               </label>
               <input
                 ref={nameInputRef}
@@ -308,13 +339,13 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
                 placeholder="Nguyễn Văn A"
                 required
-                className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
               />
             </div>
 
             <div>
-              <label htmlFor="cust-phone" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
-                Số Điện Thoại <span className="text-[#EF4444]">*</span>
+              <label htmlFor="cust-phone" className="block text-xs font-bold text-slate-700 mb-1">
+                Số Điện Thoại <span className="text-rose-600">*</span>
               </label>
               <input
                 id="cust-phone"
@@ -323,7 +354,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 onChange={(e) => setFormData({ ...formData, phoneNumber: e.target.value })}
                 placeholder="0912 345 678"
                 required
-                className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] font-mono focus:outline-none focus:border-[#22C55E]"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 font-mono focus:outline-none focus:border-teal-600"
               />
             </div>
           </div>
@@ -331,7 +362,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
           {/* Row 2: Email, Age, Gender */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label htmlFor="cust-email" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
+              <label htmlFor="cust-email" className="block text-xs font-bold text-slate-700 mb-1">
                 Email
               </label>
               <input
@@ -340,12 +371,12 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                 placeholder="buyer@example.com"
-                className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
               />
             </div>
 
             <div>
-              <label htmlFor="cust-age" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
+              <label htmlFor="cust-age" className="block text-xs font-bold text-slate-700 mb-1">
                 Tuổi
               </label>
               <input
@@ -355,19 +386,19 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 max="100"
                 value={formData.age}
                 onChange={(e) => setFormData({ ...formData, age: parseInt(e.target.value, 10) || 0 })}
-                className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] font-mono tabular-nums focus:outline-none focus:border-[#22C55E]"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 font-mono tabular-nums focus:outline-none focus:border-teal-600"
               />
             </div>
 
             <div>
-              <label htmlFor="cust-gender" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
+              <label htmlFor="cust-gender" className="block text-xs font-bold text-slate-700 mb-1">
                 Giới tính
               </label>
               <select
                 id="cust-gender"
                 value={formData.gender}
                 onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
-                className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
               >
                 <option value="male">Nam</option>
                 <option value="female">Nữ</option>
@@ -377,13 +408,13 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
           </div>
 
           {/* Row 3: Anthropometrics */}
-          <div className="p-4 bg-[#0F172A]/85 border border-white/10 rounded-2xl">
-            <div className="text-xs font-mono font-bold text-[#38BDF8] uppercase tracking-wider mb-3">
-              THÔNG SỐ CỠ GIÀY & THỂ TRẠNG
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
+            <div className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-3">
+              Thông Số Cỡ Giày & Thể Trạng
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label htmlFor="cust-shoesize" className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
+                <label htmlFor="cust-shoesize" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Cỡ Giày Cảm Biến (EU)
                 </label>
                 <input
@@ -396,12 +427,12 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                   onChange={(e) =>
                     setFormData({ ...formData, shoeSizeEu: parseFloat(e.target.value) || 40 })
                   }
-                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-[#475569] rounded-lg bg-[#1B2336] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E] tabular-nums"
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600 tabular-nums"
                 />
               </div>
 
               <div>
-                <label htmlFor="cust-height" className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
+                <label htmlFor="cust-height" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Chiều Cao (cm)
                 </label>
                 <input
@@ -414,12 +445,12 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                   onChange={(e) =>
                     setFormData({ ...formData, heightCm: parseFloat(e.target.value) || 170 })
                   }
-                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-[#475569] rounded-lg bg-[#1B2336] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E] tabular-nums"
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600 tabular-nums"
                 />
               </div>
 
               <div>
-                <label htmlFor="cust-weight" className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
+                <label htmlFor="cust-weight" className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Cân Nặng (kg)
                 </label>
                 <input
@@ -432,15 +463,15 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                   onChange={(e) =>
                     setFormData({ ...formData, weightKg: parseFloat(e.target.value) || 65 })
                   }
-                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-[#475569] rounded-lg bg-[#1B2336] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E] tabular-nums"
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-semibold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600 tabular-nums"
                 />
               </div>
 
               <div>
-                <span className="block text-[11px] font-semibold text-[#94A3B8] mb-1">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Chỉ Số BMI
                 </span>
-                <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#1B2336] border border-[#475569] rounded-lg text-sm font-mono font-bold text-[#F8FAFC] tabular-nums">
+                <div className="flex items-center justify-between px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 tabular-nums">
                   <span>{bmi}</span>
                   <span
                     className={`text-[10px] px-1.5 py-0.5 rounded border font-sans font-semibold ${getBmiLabel(bmi).color}`}
@@ -454,7 +485,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
 
           {/* Row 4: Address */}
           <div>
-            <label htmlFor="cust-address" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1">
+            <label htmlFor="cust-address" className="block text-xs font-bold text-slate-700 mb-1">
               Địa Chỉ Giao Nhận Cảm Biến
             </label>
             <input
@@ -463,13 +494,13 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
               value={formData.address}
               onChange={(e) => setFormData({ ...formData, address: e.target.value })}
               placeholder="Số nhà, đường, quận, thành phố"
-              className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
             />
           </div>
 
           {/* Row 5: Medical Notes */}
           <div>
-            <label htmlFor="cust-notes" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1.5">
+            <label htmlFor="cust-notes" className="block text-xs font-bold text-slate-700 mb-1.5">
               Ghi Chú Tình Trạng Bàn Chân / Yêu Cầu Đo
             </label>
             <div className="flex flex-wrap gap-1.5 mb-2" role="group" aria-label="Gợi ý tình trạng bàn chân">
@@ -483,14 +514,14 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                     onClick={() => handleAddCondition(cond)}
                     className={`text-[11px] px-2.5 py-1 rounded-full border flex items-center transition cursor-pointer ${
                       isIncluded
-                        ? 'bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/40 font-semibold'
-                        : 'bg-[#0F172A] hover:bg-[#272F42] text-[#94A3B8] border-white/10'
+                        ? 'bg-teal-50 text-teal-800 border-teal-300 font-semibold'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                     }`}
                   >
                     {isIncluded ? (
-                      <Check className="w-3 h-3 mr-1 text-[#22C55E]" aria-hidden="true" />
+                      <Check className="w-3 h-3 mr-1 text-teal-700" aria-hidden="true" />
                     ) : (
-                      <Plus className="w-3 h-3 mr-1 text-[#94A3B8]" aria-hidden="true" />
+                      <Plus className="w-3 h-3 mr-1 text-slate-500" aria-hidden="true" />
                     )}
                     {cond}
                   </button>
@@ -503,30 +534,30 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
               value={formData.medicalNotes}
               onChange={(e) => setFormData({ ...formData, medicalNotes: e.target.value })}
               placeholder="Ghi chú tình trạng bàn chân hoặc cấu hình cảm biến..."
-              className="w-full px-3.5 py-2 text-sm border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] focus:outline-none focus:border-[#22C55E] leading-relaxed"
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600 leading-relaxed"
             />
           </div>
 
           {/* Footer Actions */}
-          <div className="pt-4 border-t border-white/10 flex items-center justify-end space-x-3">
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-end space-x-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-mono font-bold text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#272F42] rounded-xl transition cursor-pointer min-h-[40px]"
+              className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer min-h-[40px]"
             >
               Hủy Bỏ
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="inline-flex items-center px-5 py-2 text-xs font-mono font-bold text-[#0F172A] bg-[#22C55E] hover:bg-[#16A34A] rounded-xl transition cursor-pointer disabled:opacity-50 shadow-[0_0_20px_rgba(34,197,94,0.3)] min-h-[40px]"
+              className="inline-flex items-center px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 rounded-xl transition cursor-pointer disabled:opacity-50 shadow-sm min-h-[40px]"
             >
-              <Save className="w-4 h-4 mr-2 stroke-[2.2]" aria-hidden="true" />
+              <Save className="w-4 h-4 mr-2" aria-hidden="true" />
               {loading
                 ? 'Đang Lưu...'
                 : customerToEdit
                 ? 'Lưu Cập Nhật'
-                : 'Tạo Hồ Sơ & Cấp Mã'}
+                : 'Tạo Hồ Sơ & Cấp Thiết Bị'}
             </button>
           </div>
         </form>

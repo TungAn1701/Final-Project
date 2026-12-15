@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { sessionApi } from '../../api/sessionApi';
-import { verificationStore } from '../../api/verificationStore';
+import { paymentApi } from '../../api/paymentApi';
+import {
+  verificationStore,
+  getSensorShortCode,
+} from '../../api/verificationStore';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import {
   Search,
@@ -9,11 +13,10 @@ import {
   X,
   KeyRound,
   Cpu,
-  Copy,
-  Check,
   Plus,
-  ShieldCheck,
-  Trash2,
+  Activity,
+  Scale,
+  AlertCircle,
 } from 'lucide-react';
 
 const FALLBACK_SESSIONS = [
@@ -25,18 +28,18 @@ const FALLBACK_SESSIONS = [
     activityType: 'walking',
     stepCount: 42,
     status: 'COMPLETED',
-    notes: 'Xác thực bằng mã MEAS-9F4A-7C2E-1B8D trên cảm biến SN-INS-2026-8801',
+    notes: 'Quét 2 chân trên cảm biến #8801 (SN-INS-2026-8801)',
     time: '26/10/2026 09:15',
   },
   {
     id: 'SESS-2026-002',
     customerName: 'Lê Hoàng Nam',
     customerId: 'CUST-8801',
-    deviceMac: 'E4:65:B8:1A:2B:3C',
+    deviceMac: 'E4:65:B8:1A:9F:05',
     activityType: 'walking',
     stepCount: 65,
     status: 'COMPLETED',
-    notes: 'Xác thực bằng mã MEAS-3K8P-5M2W-9R4T • Đã xuất thông số lót vòm 18mm',
+    notes: 'Quét 2 chân trên cảm biến #8905 • Đã xuất thông số lót vòm 18mm',
     time: '28/10/2026 14:30',
   },
 ];
@@ -47,18 +50,14 @@ export const GaitSessions = () => {
   const [tickets, setTickets] = useState(() => verificationStore.getTickets());
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [ticketFilter, setTicketFilter] = useState('ALL'); // ALL | ISSUED | CONSUMED
   const [search, setSearch] = useState('');
-  const [copiedCode, setCopiedCode] = useState('');
 
-  // Generator form state
-  const [selectedSensorCode, setSelectedSensorCode] = useState(
-    () => verificationStore.getSensors()[0]?.sensorCode || 'SN-INS-2026-8801'
-  );
-  const [issueQuantity, setIssueQuantity] = useState(1);
-  const [lastGeneratedCodes, setLastGeneratedCodes] = useState([]);
+  // Admin manual device activation / assignment form
+  const [targetCustomerId, setTargetCustomerId] = useState('CUST-8801');
+  const [newSerialCode, setNewSerialCode] = useState('');
+  const [newDeviceSize, setNewDeviceSize] = useState('M');
+  const [assignFeedback, setAssignFeedback] = useState(null);
 
-  // Heatmap state
   const [activeHeatmapSession, setActiveHeatmapSession] = useState(null);
   const [activeFootsteps, setActiveFootsteps] = useState([]);
   const [isHeatmapOpen, setIsHeatmapOpen] = useState(false);
@@ -91,34 +90,64 @@ export const GaitSessions = () => {
 
   useEffect(() => {
     fetchSessions();
-    refreshStore();
-  }, [fetchSessions, refreshStore]);
+  }, [fetchSessions]);
 
-  const handleGenerateTickets = (e) => {
+  const uniqueCustomers = Array.from(
+    new Map(
+      sensors.map((s) => [s.customerId, { id: s.customerId, name: s.customerName }])
+    ).values()
+  );
+
+  const handleActivateForCustomer = async (e) => {
     e.preventDefault();
-    const matchedSensor =
-      sensors.find((s) => s.sensorCode === selectedSensorCode) || sensors[0];
-    const created = verificationStore.issueTicket({
-      customerId: matchedSensor?.customerId || 'CUST-8801',
-      customerName: matchedSensor?.customerName || 'Lê Hoàng Nam',
-      sensorCode: selectedSensorCode,
-      quantity: issueQuantity,
-    });
-    setLastGeneratedCodes(created);
-    refreshStore();
-  };
+    setAssignFeedback(null);
 
-  const handleCopyCode = (code) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(code);
+    if (!newSerialCode.trim()) {
+      setAssignFeedback({
+        type: 'error',
+        message: 'Vui lòng nhập mã Serial thiết bị (vd: 8810 hoặc SN-INS-2026-8810).',
+      });
+      return;
     }
-    setCopiedCode(code);
-    setTimeout(() => setCopiedCode(''), 2000);
-  };
 
-  const handleRevokeTicket = (ticketId) => {
-    verificationStore.revokeTicket(ticketId);
+    const matchedCustomer = uniqueCustomers.find((c) => c.id === targetCustomerId);
+    let backendDevice = null;
+    try {
+      const res = await paymentApi.activateDeviceBySerial(targetCustomerId, {
+        sensorCode: newSerialCode.trim(),
+        deviceSize: newDeviceSize,
+      });
+      backendDevice = res?.device || null;
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status === 400 || status === 409 || status === 403) {
+        setAssignFeedback({
+          type: 'error',
+          message: err?.response?.data?.message || 'Không thể gán mã thiết bị này.',
+        });
+        return;
+      }
+      // Offline preview fallback
+    }
+
+    const localRes = verificationStore.activateDeviceBySerial({
+      customerId: targetCustomerId,
+      customerName: matchedCustomer?.name || targetCustomerId,
+      rawSerial: backendDevice?.sensorCode || newSerialCode.trim(),
+      deviceSize: backendDevice?.deviceSize || newDeviceSize,
+    });
+
+    if (!localRes.ok) {
+      setAssignFeedback({ type: 'error', message: localRes.message });
+      return;
+    }
+
+    setNewSerialCode('');
     refreshStore();
+    setAssignFeedback({
+      type: 'success',
+      message: `${localRes.message} Đã gán vào tài khoản ${matchedCustomer?.name || targetCustomerId} (quét không giới hạn).`,
+    });
   };
 
   const handleOpenHeatmap = async (sess) => {
@@ -132,262 +161,242 @@ export const GaitSessions = () => {
     setIsHeatmapOpen(true);
   };
 
-  const handleOpenTicketResult = (ticket) => {
-    const p = ticket.resultSummary?.pressures;
+  const handleOpenScanResult = (record) => {
+    const summary = record.resultSummary;
+    const rightP = summary?.rightPressures || summary?.pressures;
+    const leftP = summary?.leftPressures;
+    const shortId = getSensorShortCode(record.sensorCode);
     setActiveHeatmapSession({
-      id: `${ticket.sessionId || 'SESS'} • ${ticket.code}`,
+      id: `${record.sessionId || 'Phiên đo'} • Thiết bị #${shortId}`,
+      symmetryPct: summary?.symmetryPct ?? null,
     });
-    if (p) {
-      setActiveFootsteps([
-        {
-          durationMs: 620,
-          footSide: 'right',
-          peakPressureP0: p.p0,
-          peakPressureP1: p.p1,
-          peakPressureP2: p.p2,
-          peakPressureP3: p.p3,
-          peakPressureP4: p.p4,
-          peakPressureP5: p.p5,
-        },
-      ]);
-    } else {
-      setActiveFootsteps([]);
+    const steps = [];
+    if (leftP) {
+      steps.push({
+        durationMs: 635,
+        footSide: 'left',
+        peakPressureP0: leftP.p0,
+        peakPressureP1: leftP.p1,
+        peakPressureP2: leftP.p2,
+        peakPressureP3: leftP.p3,
+        peakPressureP4: leftP.p4,
+        peakPressureP5: leftP.p5,
+      });
     }
+    if (rightP) {
+      steps.push({
+        durationMs: 630,
+        footSide: 'right',
+        peakPressureP0: rightP.p0,
+        peakPressureP1: rightP.p1,
+        peakPressureP2: rightP.p2,
+        peakPressureP3: rightP.p3,
+        peakPressureP4: rightP.p4,
+        peakPressureP5: rightP.p5,
+      });
+    }
+    setActiveFootsteps(steps);
     setIsHeatmapOpen(true);
   };
 
-  const filteredTickets = tickets.filter((t) => {
-    const matchesStatus = ticketFilter === 'ALL' || t.status === ticketFilter;
+  const completedScans = tickets.filter((t) => t.status === 'CONSUMED');
+  const filteredScans = completedScans.filter((t) => {
     const kw = search.toLowerCase();
-    const matchesSearch =
+    return (
       !kw ||
-      t.code.toLowerCase().includes(kw) ||
       (t.sensorCode || '').toLowerCase().includes(kw) ||
-      (t.customerName || '').toLowerCase().includes(kw);
-    return matchesStatus && matchesSearch;
+      (t.customerName || '').toLowerCase().includes(kw) ||
+      (t.customerId || '').toLowerCase().includes(kw)
+    );
   });
-
-  const issuedCount = tickets.filter((t) => t.status === 'ISSUED').length;
-  const consumedCount = tickets.filter((t) => t.status === 'CONSUMED').length;
 
   return (
     <div className="space-y-5">
       {/* Page Header */}
-      <div className="glass-card rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border border-white/10">
+      <div className="glass-card rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <div className="flex items-center flex-wrap gap-2.5">
-            <h1 className="text-xl sm:text-2xl font-bold text-[#F8FAFC] tracking-tight font-mono">
-              Trung Tâm Cấp Mã Lượt Đo 1 Lần & Giám Sát Cảm Biến
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+              Giám Sát Phiên Đo &amp; Quản Lý Thiết Bị Cảm Biến
             </h1>
-            <span className="text-xs font-mono font-bold px-2.5 py-0.5 bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30 rounded-full tabular-nums">
-              {tickets.length} MÃ ĐÃ PHÁT HÀNH
+            <span className="text-xs font-mono font-bold px-2.5 py-0.5 bg-teal-50 text-teal-800 border border-teal-200 rounded-full tabular-nums">
+              {completedScans.length} Phiên đo • {sensors.length} Thiết bị
             </span>
           </div>
-          <p className="text-xs text-[#94A3B8] mt-1">
-            Sinh mã lượt đo bảo mật gắn với Mã Cảm Biến của từng người mua — mỗi mã tự động khóa sau 1 lần đo
+          <p className="text-xs text-slate-500 mt-1">
+            Kích hoạt thiết bị cảm biến bằng mã Serial cho khách hàng và theo dõi chi tiết kết quả quét 2 bàn chân
           </p>
         </div>
       </div>
 
-      {/* ONE-TIME CODE GENERATOR PANEL (FOR ADMIN / SELLER) */}
-      <div className="glass-card p-6 rounded-3xl border border-[#22C55E]/35 space-y-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-white/10 pb-4">
+      {/* ADMIN SERIAL DEVICE ACTIVATION PANEL */}
+      <div className="glass-card p-6 rounded-3xl bg-gradient-to-r from-teal-50/70 via-white to-emerald-50/60 border-teal-200 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-teal-100 pb-3.5">
           <div>
-            <div className="inline-flex items-center space-x-1.5 text-xs font-mono uppercase tracking-wider text-[#22C55E] font-bold">
-              <ShieldCheck className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-              <span>ONE-TIME MEASUREMENT TOKEN GENERATOR (SHA-256)</span>
+            <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-teal-700">
+              <KeyRound className="w-4 h-4 text-teal-600" aria-hidden="true" />
+              <span>Kích Hoạt / Cấp Mã Thiết Bị Cảm Biến (Đo Không Giới Hạn)</span>
             </div>
-            <h2 className="text-lg font-bold text-[#F8FAFC] font-mono mt-0.5">
-              Cấp Mã Lượt Đo Mới Cho Người Mua Cảm Biến
+            <h2 className="text-base font-extrabold text-slate-900 mt-0.5">
+              Gán Thiết Bị Mới Vào Tài Khoản Khách Hàng
             </h2>
           </div>
-          <span className="text-xs text-[#38BDF8] font-mono bg-[#0F172A] px-3 py-1 rounded-lg border border-[#38BDF8]/30">
-            Định dạng: MEAS-XXXX-XXXX-XXXX (Chỉ dùng 1 lần)
-          </span>
         </div>
 
-        <form onSubmit={handleGenerateTickets} className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-6">
-            <label htmlFor="gen-sensor" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1.5">
-              Chọn Thiết Bị Cảm Biến & Người Mua Hàng
+        <form onSubmit={handleActivateForCustomer} className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="md:col-span-4">
+            <label htmlFor="assign-customer" className="block text-xs font-bold text-slate-700 mb-1.5">
+              Chọn Khách Hàng
             </label>
             <select
-              id="gen-sensor"
-              value={selectedSensorCode}
-              onChange={(e) => setSelectedSensorCode(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0F172A] border border-[#475569] text-[#F8FAFC] text-xs sm:text-sm font-mono focus:outline-none focus:border-[#22C55E]"
+              id="assign-customer"
+              value={targetCustomerId}
+              onChange={(e) => setTargetCustomerId(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs sm:text-sm font-semibold focus:outline-none focus:border-teal-600"
             >
-              {sensors.map((s) => (
-                <option key={s.id} value={s.sensorCode}>
-                  {s.sensorCode} — {s.customerName} ({s.customerId} • Size EU {s.shoeSizeEu})
+              {uniqueCustomers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.id})
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="md:col-span-3">
-            <label htmlFor="gen-qty" className="block text-xs font-mono font-bold text-[#F8FAFC] mb-1.5">
-              Số Lượng Mã Cần Cấp
+          <div className="md:col-span-4">
+            <label htmlFor="assign-serial" className="block text-xs font-bold text-slate-700 mb-1.5">
+              Mã Serial Thiết Bị
+            </label>
+            <input
+              id="assign-serial"
+              type="text"
+              value={newSerialCode}
+              onChange={(e) => setNewSerialCode(e.target.value)}
+              placeholder="Vd: 8810 hoặc SN-INS-2026-8810"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 font-mono text-xs sm:text-sm uppercase focus:outline-none focus:border-teal-600"
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="assign-size" className="block text-xs font-bold text-slate-700 mb-1.5">
+              Cỡ Cảm Biến
             </label>
             <select
-              id="gen-qty"
-              value={issueQuantity}
-              onChange={(e) => setIssueQuantity(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0F172A] border border-[#475569] text-[#F8FAFC] text-xs sm:text-sm font-mono font-bold focus:outline-none focus:border-[#22C55E]"
+              id="assign-size"
+              value={newDeviceSize}
+              onChange={(e) => setNewDeviceSize(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs sm:text-sm font-bold focus:outline-none focus:border-teal-600"
             >
-              <option value={1}>1 Mã lượt đo (Đo 1 lần)</option>
-              <option value={3}>Gói 3 Mã lượt đo (Đo 3 lần)</option>
-              <option value={5}>Gói 5 Mã lượt đo (Đo 5 lần)</option>
+              <option value="S">Size S</option>
+              <option value="M">Size M</option>
+              <option value="L">Size L</option>
             </select>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center space-x-2 py-2.5 px-4 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-xs sm:text-sm shadow-[0_0_20px_rgba(34,197,94,0.3)] transition cursor-pointer min-h-[44px]"
+              className="w-full inline-flex items-center justify-center space-x-1.5 py-2.5 px-4 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-bold text-xs sm:text-sm shadow-sm transition cursor-pointer min-h-[42px]"
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-              <span>Phát Hành Mã Ngay</span>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Kích Hoạt</span>
             </button>
           </div>
         </form>
 
-        {/* Display Newly Generated Codes for Quick Copy */}
-        {lastGeneratedCodes.length > 0 && (
-          <div className="p-4 rounded-2xl bg-[#0F172A] border border-[#22C55E]/50 space-y-2.5">
-            <div className="text-xs font-mono font-bold text-[#22C55E] flex items-center justify-between">
-              <span>
-                Vừa phát hành {lastGeneratedCodes.length} mã lượt đo mới cho cảm biến{' '}
-                <strong className="text-[#38BDF8]">{lastGeneratedCodes[0].sensorCode}</strong> ({lastGeneratedCodes[0].customerName}):
-              </span>
-              <button
-                type="button"
-                onClick={() => setLastGeneratedCodes([])}
-                className="text-[11px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-              >
-                Ẩn
-              </button>
+        {assignFeedback && (
+          <div
+            className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs ${
+              assignFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center space-x-2">
+              {assignFeedback.type === 'error' && <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span className="font-semibold">{assignFeedback.message}</span>
             </div>
-            <div className="flex flex-wrap gap-2.5">
-              {lastGeneratedCodes.map((item) => (
-                <div
-                  key={item.id}
-                  className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-[#1B2336] border border-[#22C55E]/40"
-                >
-                  <span className="font-mono text-sm font-bold text-[#22C55E] tracking-wider">
-                    {item.code}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyCode(item.code)}
-                    className="px-2.5 py-1 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-xs inline-flex items-center space-x-1 transition cursor-pointer"
-                  >
-                    {copiedCode === item.code ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
-                        <span>Đã Copy</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setAssignFeedback(null)}
+              className="text-slate-500 hover:text-slate-800 font-bold cursor-pointer ml-3"
+            >
+              Đóng
+            </button>
           </div>
         )}
       </div>
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="glass-card bento-animate p-5 rounded-2xl border border-white/10">
-          <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
-            01 // TỔNG MÃ LƯỢT ĐO ĐÃ CẤP
+        <div className="glass-card bento-animate p-5 rounded-2xl">
+          <span className="text-xs font-bold text-slate-500 block">
+            Thiết Bị Đang Hoạt Động
           </span>
-          <span className="text-2xl font-bold text-[#F8FAFC] font-mono tabular-nums mt-1 block">
-            {tickets.length}
-          </span>
-        </div>
-
-        <div className="glass-card bento-animate p-5 rounded-2xl border border-white/10">
-          <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
-            02 // MÃ CHƯA SỬ DỤNG (ISSUED)
-          </span>
-          <span className="text-2xl font-bold text-[#22C55E] font-mono tabular-nums mt-1 block">
-            {issuedCount} <span className="text-xs font-sans font-normal text-[#94A3B8]">mã</span>
+          <span className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1 block">
+            {sensors.length}{' '}
+            <span className="text-xs font-sans font-semibold text-teal-700">thiết bị</span>
           </span>
         </div>
 
-        <div className="glass-card bento-animate p-5 rounded-2xl border border-white/10">
-          <span className="text-[11px] font-mono font-bold text-[#94A3B8] uppercase tracking-wider block">
-            03 // MÃ ĐÃ ĐO XONG (CONSUMED)
+        <div className="glass-card bento-animate p-5 rounded-2xl">
+          <span className="text-xs font-bold text-slate-500 block">
+            Chế Độ Sử Dụng Phần Cứng
           </span>
-          <span className="text-2xl font-bold text-[#38BDF8] font-mono tabular-nums mt-1 block">
-            {consumedCount} <span className="text-xs font-sans font-normal text-[#94A3B8]">mã</span>
+          <span className="text-xl font-extrabold text-emerald-700 mt-1 block">
+            Quét không giới hạn
+          </span>
+        </div>
+
+        <div className="glass-card bento-animate p-5 rounded-2xl">
+          <span className="text-xs font-bold text-slate-500 block">
+            Tổng Phiên Đo Đã Lưu
+          </span>
+          <span className="text-2xl font-extrabold text-sky-700 font-mono tabular-nums mt-1 block">
+            {completedScans.length}{' '}
+            <span className="text-xs font-sans font-semibold text-slate-500">phiên</span>
           </span>
         </div>
       </div>
 
-      {/* Filter & Search Toolbar */}
-      <div className="glass-card p-4 rounded-2xl border border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
+      {/* Search Toolbar */}
+      <div className="glass-card p-4 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
         <div className="relative w-full sm:w-96">
           <Search
-            className="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
           />
           <input
             type="search"
-            aria-label="Tìm kiếm mã lượt đo hoặc mã cảm biến"
+            aria-label="Tìm kiếm phiên đo theo khách hàng hoặc mã thiết bị"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Tìm theo Mã MEAS-..., Mã cảm biến SN-INS..., Tên khách..."
-            className="w-full pl-9 pr-8 py-2.5 border border-[#475569] rounded-xl bg-[#0F172A] text-[#F8FAFC] placeholder-[#94A3B8]/60 font-mono focus:outline-none focus:border-[#22C55E]"
+            placeholder="Tìm theo Tên khách hàng, Mã KH, Mã thiết bị..."
+            className="w-full pl-9 pr-8 py-2.5 border border-slate-300 rounded-xl bg-slate-50/70 focus:bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:border-teal-600"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch('')}
               aria-label="Xóa từ khóa tìm kiếm"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#94A3B8] hover:text-[#F8FAFC] rounded cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
 
-        <div className="flex items-center space-x-1.5" role="group" aria-label="Bộ lọc trạng thái mã">
-          {[
-            { key: 'ALL', label: 'Tất Cả Mã' },
-            { key: 'ISSUED', label: 'Chưa Dùng (Khả Dụng)' },
-            { key: 'CONSUMED', label: 'Đã Đo (Đã Khóa)' },
-          ].map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              aria-pressed={ticketFilter === item.key}
-              onClick={() => setTicketFilter(item.key)}
-              className={`px-3.5 py-2 rounded-xl font-mono font-bold text-xs transition cursor-pointer min-h-[38px] ${
-                ticketFilter === item.key
-                  ? 'bg-[#22C55E] text-[#0F172A] shadow-[0_0_15px_rgba(34,197,94,0.3)]'
-                  : 'text-[#94A3B8] hover:bg-[#272F42] hover:text-[#F8FAFC]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <span className="text-slate-500">
+          Hiển thị {filteredScans.length} phiên quét đã phân tích
+        </span>
       </div>
 
-      {/* ONE-TIME MEASUREMENT TICKETS TABLE */}
-      <div className="glass-card rounded-3xl border border-white/15 overflow-hidden">
-        <div className="px-6 py-4 bg-[#0F172A]/60 border-b border-white/10 flex items-center justify-between">
+      {/* COMPLETED SCANS ANALYSIS TABLE */}
+      <div className="glass-card rounded-3xl overflow-hidden">
+        <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between">
           <div className="flex items-center space-x-2">
-            <KeyRound className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-            <h3 className="text-sm font-bold text-[#F8FAFC] font-mono uppercase tracking-wider">
-              Sổ Cái Xác Thực Mã Lượt Đo 1 Lần (Verification Ledger)
+            <Activity className="w-4 h-4 text-teal-600" aria-hidden="true" />
+            <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
+              Lịch Sử Kết Quả Quét &amp; Phân Tích Vòm Bàn Chân
             </h3>
           </div>
         </div>
@@ -395,123 +404,78 @@ export const GaitSessions = () => {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-[#0F172A]/80 border-b border-white/10 text-[#94A3B8] font-mono font-bold uppercase tracking-wider text-[11px]">
-                <th scope="col" className="py-3.5 px-4">Mã Lượt Đo 1 Lần</th>
-                <th scope="col" className="py-3.5 px-4">Mã Cảm Biến (Hardware ID)</th>
-                <th scope="col" className="py-3.5 px-4">Người Mua Hàng</th>
-                <th scope="col" className="py-3.5 px-4">Trạng Thái</th>
-                <th scope="col" className="py-3.5 px-4">Kết Quả Thông Số</th>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
+                <th scope="col" className="py-3.5 px-4">Khách Hàng</th>
+                <th scope="col" className="py-3.5 px-4">Thiết Bị Cảm Biến</th>
+                <th scope="col" className="py-3.5 px-4">Thời Gian Đo</th>
+                <th scope="col" className="py-3.5 px-4">Kết Quả Phân Tích</th>
                 <th scope="col" className="py-3.5 px-4 text-right">Thao Tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/10">
-              {filteredTickets.length === 0 ? (
+            <tbody className="divide-y divide-slate-200/70">
+              {filteredScans.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="py-10 text-center text-[#94A3B8] font-mono">
-                    Không tìm thấy mã lượt đo phù hợp.
+                  <td colSpan="5" className="py-10 text-center text-slate-500">
+                    Không tìm thấy phiên đo phù hợp.
                   </td>
                 </tr>
               ) : (
-                filteredTickets.map((t) => (
-                  <tr key={t.id} className="hover:bg-[#272F42]/50 transition">
-                    <td className="py-4 px-4">
-                      <div className="font-mono font-bold text-[#F8FAFC]">{t.code}</div>
-                      <div className="text-[10px] font-mono text-[#94A3B8]">{t.codeHash}</div>
-                    </td>
-
-                    <td className="py-4 px-4">
-                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-[#0F172A] text-[#38BDF8] border border-[#38BDF8]/30 font-mono text-xs font-bold">
-                        <Cpu className="w-3 h-3 text-[#38BDF8]" aria-hidden="true" />
-                        <span>{t.sensorCode}</span>
-                      </span>
-                    </td>
-
+                filteredScans.map((t) => (
+                  <tr key={t.id} className="hover:bg-teal-50/40 transition">
                     <td className="py-4 px-4">
                       <button
                         type="button"
                         onClick={() => navigate(`/patients/${t.customerId}`)}
-                        className="font-bold font-mono text-[#F8FAFC] hover:text-[#22C55E] hover:underline text-left cursor-pointer"
+                        className="font-bold text-slate-900 hover:text-teal-700 hover:underline text-left cursor-pointer"
                       >
                         {t.customerName}
                       </button>
-                      <span className="block text-[10px] font-mono text-[#94A3B8]">
+                      <span className="block text-[10px] font-mono text-slate-500">
                         {t.customerId}
                       </span>
                     </td>
 
                     <td className="py-4 px-4">
-                      {t.status === 'ISSUED' ? (
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30">
-                          Chưa dùng (1 lượt)
-                        </span>
-                      ) : (
-                        <div>
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[#0F172A] text-[#94A3B8] border border-white/10">
-                            Đã sử dụng (1/1)
-                          </span>
-                          {t.consumedAt && (
-                            <span className="block text-[10px] font-mono text-[#94A3B8] mt-0.5">
-                              {new Date(t.consumedAt).toLocaleString('vi-VN')}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-mono text-xs font-bold">
+                        <Cpu className="w-3 h-3 text-teal-600" aria-hidden="true" />
+                        <span>Thiết bị #{getSensorShortCode(t.sensorCode)}</span>
+                      </span>
+                    </td>
+
+                    <td className="py-4 px-4 font-mono text-slate-600">
+                      {t.consumedAt ? new Date(t.consumedAt).toLocaleString('vi-VN') : '--'}
                     </td>
 
                     <td className="py-4 px-4">
                       {t.resultSummary ? (
                         <div>
-                          <span className="font-bold text-[#F8FAFC]">{t.resultSummary.archType}</span>
-                          <span className="block text-[11px] font-mono text-[#22C55E]">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span className="font-bold text-slate-900">{t.resultSummary.archType}</span>
+                            {t.resultSummary.symmetryPct != null && (
+                              <span className="inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-bold">
+                                <Scale className="w-2.5 h-2.5" />
+                                <span>{t.resultSummary.symmetryPct}%</span>
+                              </span>
+                            )}
+                          </div>
+                          <span className="block text-[11px] font-mono text-teal-700 mt-0.5">
                             AI: {t.resultSummary.archIndex} • Vòm {t.resultSummary.archSupportMm}mm •{' '}
                             {t.resultSummary.tpuHardness}
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[#94A3B8] italic">Chưa kích hoạt đo</span>
+                        <span className="text-slate-400 italic">Đang xử lý</span>
                       )}
                     </td>
 
-                    <td className="py-4 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      {t.status === 'ISSUED' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyCode(t.code)}
-                            className="px-3 py-1.5 rounded-xl bg-[#22C55E]/15 hover:bg-[#22C55E]/25 text-[#22C55E] border border-[#22C55E]/30 font-mono font-bold text-xs inline-flex items-center space-x-1 transition cursor-pointer min-h-[36px]"
-                          >
-                            {copiedCode === t.code ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
-                                <span>Đã Copy</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Copy Mã</span>
-                              </>
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleRevokeTicket(t.id)}
-                            aria-label={`Thu hồi mã ${t.code}`}
-                            className="p-2 text-[#EF4444] hover:bg-[#EF4444]/15 rounded-xl border border-transparent hover:border-[#EF4444]/30 transition cursor-pointer inline-flex items-center justify-center min-h-[36px] min-w-[36px]"
-                            title="Thu hồi mã chưa dùng"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenTicketResult(t)}
-                          className="px-3 py-1.5 bg-[#272F42] hover:bg-[#334155] text-[#F8FAFC] border border-white/10 rounded-xl font-mono font-bold text-xs transition cursor-pointer inline-flex items-center min-h-[36px]"
-                        >
-                          Xem Bản Đồ FSR
-                        </button>
-                      )}
+                    <td className="py-4 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenScanResult(t)}
+                        className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-xs transition cursor-pointer inline-flex items-center min-h-[36px]"
+                      >
+                        Xem Bản Đồ 2D
+                      </button>
                     </td>
                   </tr>
                 ))
@@ -522,18 +486,18 @@ export const GaitSessions = () => {
       </div>
 
       {/* SESSIONS TELEMETRY LOG TABLE */}
-      <div className="glass-card rounded-3xl border border-white/15 overflow-hidden">
-        <div className="px-6 py-4 bg-[#0F172A]/60 border-b border-white/10 flex items-center justify-between">
+      <div className="glass-card rounded-3xl overflow-hidden">
+        <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-bold text-[#F8FAFC] font-mono uppercase tracking-wider">
-              Nhật Ký Phiên Đo Cảm Biến (Gait Sessions Log)
+            <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
+              Nhật Ký Phiên Đo Cảm Biến (Backend DB)
             </h3>
           </div>
           <button
             type="button"
             onClick={fetchSessions}
             disabled={loading}
-            className="px-3.5 py-1.5 bg-[#0F172A] border border-white/15 rounded-xl text-xs font-mono font-bold text-[#F8FAFC] hover:bg-[#272F42] cursor-pointer"
+            className="px-3.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             {loading ? 'Đang tải...' : 'Làm Mới'}
           </button>
@@ -542,39 +506,37 @@ export const GaitSessions = () => {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-[#0F172A]/80 border-b border-white/10 text-[#94A3B8] font-mono font-bold uppercase tracking-wider text-[11px]">
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
                 <th scope="col" className="py-3.5 px-4">Mã Phiên</th>
                 <th scope="col" className="py-3.5 px-4">Khách Hàng</th>
-                <th scope="col" className="py-3.5 px-4">MAC Cảm Biến</th>
                 <th scope="col" className="py-3.5 px-4">Số Bước Đo</th>
                 <th scope="col" className="py-3.5 px-4">Thời Gian</th>
                 <th scope="col" className="py-3.5 px-4 text-right">Thao Tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/10">
+            <tbody className="divide-y divide-slate-200/70">
               {sessions.map((s) => (
-                <tr key={s.id} className="hover:bg-[#272F42]/50 transition">
-                  <td className="py-4 px-4 font-mono font-bold text-[#F8FAFC]">{s.id}</td>
-                  <td className="py-4 px-4 font-bold text-[#F8FAFC]">{s.customerName}</td>
-                  <td className="py-4 px-4 font-mono text-[#38BDF8]">{s.deviceMac}</td>
-                  <td className="py-4 px-4 font-mono font-bold text-[#22C55E]">
+                <tr key={s.id} className="hover:bg-teal-50/40 transition">
+                  <td className="py-4 px-4 font-mono font-bold text-slate-900">{s.id}</td>
+                  <td className="py-4 px-4 font-bold text-slate-900">{s.customerName}</td>
+                  <td className="py-4 px-4 font-mono font-bold text-teal-700">
                     {s.stepCount || 0} bước
                   </td>
-                  <td className="py-4 px-4 font-mono text-[#94A3B8]">{s.time}</td>
+                  <td className="py-4 px-4 font-mono text-slate-600">{s.time}</td>
                   <td className="py-4 px-4 text-right space-x-1.5">
                     <button
                       type="button"
                       onClick={() => handleOpenHeatmap(s)}
-                      className="px-3.5 py-1.5 text-[#0F172A] bg-[#22C55E] hover:bg-[#16A34A] rounded-xl font-mono font-bold text-xs transition cursor-pointer min-h-[36px]"
+                      className="px-3.5 py-1.5 text-white bg-teal-600 hover:bg-teal-700 rounded-xl font-bold text-xs transition cursor-pointer min-h-[36px]"
                     >
-                      Bản Đồ FSR
+                      Bản Đồ 2D
                     </button>
                     {s.customerId && (
                       <button
                         type="button"
                         onClick={() => navigate(`/patients/${s.customerId}`)}
                         aria-label={`Xem hồ sơ ${s.customerName}`}
-                        className="p-2 text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#272F42] bg-[#0F172A] border border-white/10 rounded-xl inline-flex items-center justify-center cursor-pointer min-h-[36px] min-w-[36px]"
+                        className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 bg-white border border-slate-200 rounded-xl inline-flex items-center justify-center cursor-pointer min-h-[36px] min-w-[36px]"
                       >
                         <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
@@ -587,7 +549,6 @@ export const GaitSessions = () => {
         </div>
       </div>
 
-      {/* 2D Foot Pressure Heatmap Modal */}
       <FootPressureHeatmap
         isOpen={isHeatmapOpen}
         onClose={() => setIsHeatmapOpen(false)}

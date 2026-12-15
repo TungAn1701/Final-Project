@@ -5,6 +5,7 @@ COPY common-dto ./common-dto
 COPY api-gateway ./api-gateway
 COPY ingestion-service ./ingestion-service
 COPY customer-service ./customer-service
+COPY payment-service ./payment-service
 RUN mvn clean package -pl api-gateway,common-dto -am -DskipTests
 
 FROM eclipse-temurin:17-jre-alpine

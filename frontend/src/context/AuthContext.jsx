@@ -10,28 +10,21 @@ export const ROLES = {
   CUSTOMER: 'CUSTOMER',
 };
 
-// Preset accounts for unified login testing (Admin vs Buyer/Customer)
+// Preset accounts for unified login testing (Admin vs Customer B2C)
 export const DEMO_ACCOUNTS = [
-  {
-    username: 'admin',
-    role: ROLES.ADMIN,
-    displayName: 'Quản Trị Viên Hệ Thống (Admin)',
-    department: 'Quản lý Cảm biến & Cấp mã đo 1 lần',
-    customerId: null,
-  },
-  {
-    username: 'dr_nguyen',
-    role: ROLES.CLINICIAN,
-    displayName: 'Admin / Chuyên Gia Nguyễn Văn An',
-    department: 'Quản lý Cảm biến & Cấp mã đo 1 lần',
-    customerId: null,
-  },
   {
     username: 'patient_le',
     role: ROLES.CUSTOMER,
-    displayName: 'Lê Hoàng Nam (Người mua hàng)',
-    department: 'Cảm biến: SN-INS-2026-8801 • Mã KH: CUST-8801',
+    displayName: 'Lê Hoàng Nam (Khách hàng)',
+    department: 'Thiết bị: SN-INS-2026-8801 • Quét không giới hạn',
     customerId: 'CUST-8801',
+  },
+  {
+    username: 'admin',
+    role: ROLES.ADMIN,
+    displayName: 'Quản Trị Viên SoleSense (Admin)',
+    department: 'Quản lý Người mua, Thiết bị & Phiên đo',
+    customerId: null,
   },
 ];
 
@@ -39,20 +32,8 @@ export const DEMO_ACCOUNTS = [
 const OFFLINE_ACCOUNT_DIRECTORY = {
   admin: {
     role: ROLES.ADMIN,
-    displayName: 'Quản Trị Viên Hệ Thống (Admin)',
-    department: 'Trung tâm Quản lý Cảm biến & Cấp mã đo',
-    customerId: null,
-  },
-  dr_nguyen: {
-    role: ROLES.CLINICIAN,
-    displayName: 'Quản Trị Viên: Nguyễn Văn An',
-    department: 'Trung tâm Quản lý Cảm biến & Cấp mã đo',
-    customerId: null,
-  },
-  tech_tran: {
-    role: ROLES.TECHNICIAN,
-    displayName: 'Quản Trị Kỹ Thuật: Trần Minh Đức',
-    department: 'Vận hành Thiết bị Cảm biến FSR',
+    displayName: 'Quản Trị Viên SoleSense (Admin)',
+    department: 'Quản lý Người mua, Thiết bị & Phiên đo',
     customerId: null,
   },
   patient_le: {
@@ -119,6 +100,12 @@ export const AuthProvider = ({ children }) => {
         resolvedRole === ROLES.CLINICIAN ||
         resolvedRole === ROLES.TECHNICIAN;
 
+      const isDemoCustomer =
+        cleanUser.toLowerCase() === 'patient_le' || cleanUser.toLowerCase() === 'customer';
+      const defaultCustomerId = isDemoCustomer
+        ? 'CUST-8801'
+        : `CUST-${cleanUser.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
+
       const userObj = {
         username: data.username || cleanUser,
         role: resolvedRole,
@@ -127,8 +114,10 @@ export const AuthProvider = ({ children }) => {
           (isStaff ? `Admin: ${cleanUser}` : `Khách hàng: ${cleanUser}`),
         department: isStaff
           ? 'Quản trị Hệ thống & Cấp mã đo'
-          : 'Khách hàng sở hữu cảm biến',
-        customerId: data.customerId || (!isStaff ? 'CUST-8801' : null),
+          : isDemoCustomer
+          ? 'Khách hàng sở hữu cảm biến • CUST-8801'
+          : 'Khách hàng mới',
+        customerId: data.customerId || (!isStaff ? defaultCustomerId : null),
       };
 
       setToken(data.accessToken);
@@ -174,17 +163,25 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Customer Account Activation / Sign-up
-  const registerPatient = async (identifier, username, password) => {
+  // Customer Sign-up (Đăng ký tài khoản khách hàng mới qua POST /api/v1/auth/register)
+  const register = async (username, password, fullName = '', emailOrPhone = '') => {
     setLoading(true);
+    const contact = (emailOrPhone || '').trim();
+    const cleanFullName = (fullName || username).trim();
+    const generatedCustId = `CUST-${Date.now().toString().slice(-4)}`;
     try {
-      const data = await authApi.registerPatient(identifier, username, password);
+      const data = await authApi.register({
+        fullName: cleanFullName,
+        username: username.trim(),
+        contact,
+        password,
+      });
       const userObj = {
-        username: data.username || username,
+        username: data.username || username.trim(),
         role: ROLES.CUSTOMER,
-        displayName: data.displayName || `Khách hàng: ${username}`,
-        department: 'Khách hàng sở hữu cảm biến',
-        customerId: data.customerId || 'CUST-8801',
+        displayName: cleanFullName || data.displayName || `Khách hàng: ${username.trim()}`,
+        department: 'Khách hàng mới (Chưa liên kết thiết bị)',
+        customerId: data.customerId || generatedCustId,
       };
 
       setToken(data.accessToken);
@@ -193,16 +190,28 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('insole_user', JSON.stringify(userObj));
       return { success: true, user: userObj };
     } catch (err) {
-      console.error('Lỗi kích hoạt tài khoản khách hàng:', err);
+      // Offline fallback: create customer account smoothly if server is offline
+      if (!err.response || err.response.status >= 500) {
+        const mockToken = `offline-jwt-customer-${Date.now()}`;
+        const userObj = {
+          username: username.trim(),
+          role: ROLES.CUSTOMER,
+          displayName: cleanFullName || `Khách hàng: ${username.trim()}`,
+          department: 'Khách hàng mới (Chưa liên kết thiết bị)',
+          customerId: generatedCustId,
+        };
+        setToken(mockToken);
+        setUser(userObj);
+        localStorage.setItem('insole_access_token', mockToken);
+        localStorage.setItem('insole_user', JSON.stringify(userObj));
+        return { success: true, user: userObj };
+      }
+      console.error('Lỗi đăng ký tài khoản khách hàng:', err);
       const serverMsg = err.response?.data?.message;
-      const errMsg =
-        serverMsg ||
-        (err.response?.status === 404
-          ? 'Không tìm thấy đơn hàng / mã khách hàng với thông tin này. Vui lòng liên hệ Admin.'
-          : err.response?.status === 409
-          ? 'Tên đăng nhập hoặc hồ sơ khách hàng này đã được kích hoạt.'
-          : 'Không thể kích hoạt tài khoản. Vui lòng kiểm tra lại thông tin.');
-      return { success: false, error: errMsg };
+      return {
+        success: false,
+        error: serverMsg || 'Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin.',
+      };
     } finally {
       setLoading(false);
     }
@@ -253,7 +262,7 @@ export const AuthProvider = ({ children }) => {
         loading,
         gatewayStatus,
         login,
-        registerPatient,
+        register,
         loginAsDemo,
         logout,
         hasRole,

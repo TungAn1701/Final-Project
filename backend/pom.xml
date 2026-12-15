@@ -17,6 +17,7 @@
         <module>api-gateway</module>
         <module>ingestion-service</module>
         <module>customer-service</module>
+        <module>payment-service</module>
     </modules>
 
     <properties>

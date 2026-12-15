@@ -1,76 +1,95 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
-import { sessionApi } from '../../api/sessionApi';
-import { verificationStore } from '../../api/verificationStore';
+import { paymentApi } from '../../api/paymentApi';
+import {
+  verificationStore,
+  getSensorShortCode,
+} from '../../api/verificationStore';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
+import { ThermalFootMap } from '../../components/Biomechanical/ThermalFootMap';
+import { InsolePromoCard } from '../../components/CustomerPortal/InsolePromoCard';
+import { FootSelfCheckCard } from '../../components/CustomerPortal/FootSelfCheckCard';
 import {
   Cpu,
-  KeyRound,
-  ShieldCheck,
-  AlertCircle,
   CheckCircle2,
   Activity,
   Footprints,
-  Lock,
-  Sparkles,
   Eye,
-  Radio,
+  History,
+  ArrowRight,
+  Sliders,
+  KeyRound,
+  Scale,
+  X,
+  AlertCircle,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 
 const INLINE_SENSOR_POINTS = [
-  { id: 'p1', label: 'P1 (Ức chân)', cx: 98, cy: 76, r: 20 },
-  { id: 'p2', label: 'P2 (Đốt bàn I)', cx: 66, cy: 134, r: 18 },
-  { id: 'p3', label: 'P3 (Đốt bàn V)', cx: 134, cy: 142, r: 18 },
-  { id: 'p4', label: 'P4 (Vòm trong)', cx: 68, cy: 212, r: 18 },
-  { id: 'p5', label: 'P5 (Vòm ngoài)', cx: 132, cy: 212, r: 18 },
-  { id: 'p0', label: 'P0 (Gót chân)', cx: 100, cy: 298, r: 23 },
+  { id: 'p1', label: 'Ngón cái (p1)' },
+  { id: 'p2', label: 'Ức trong (p2)' },
+  { id: 'p3', label: 'Ức ngoài (p3)' },
+  { id: 'p4', label: 'Vòm trong (p4)' },
+  { id: 'p5', label: 'Vòm ngoài (p5)' },
+  { id: 'p0', label: 'Gót chân (p0)' },
 ];
 
 const getKpaColor = (kPa) => {
-  if (kPa >= 220) return { fill: '#EF4444', stroke: '#FCA5A5' };
-  if (kPa >= 140) return { fill: '#F59E0B', stroke: '#FCD34D' };
-  if (kPa >= 75) return { fill: '#22C55E', stroke: '#86EFAC' };
-  return { fill: '#38BDF8', stroke: '#7DD3FC' };
+  if (kPa >= 220) return { fill: '#F43F5E', stroke: '#E11D48' };
+  if (kPa >= 140) return { fill: '#F59E0B', stroke: '#D97706' };
+  if (kPa >= 75) return { fill: '#10B981', stroke: '#059669' };
+  return { fill: '#0EA5E9', stroke: '#0284C7' };
 };
 
 export const MyProfile = () => {
+  const navigate = useNavigate();
   const { user } = useAuth();
   const customerId = user?.customerId || 'CUST-8801';
 
-  const [customerData, setCustomerData] = useState(null);
-  const [mySensor, setMySensor] = useState(() =>
-    verificationStore.getSensorByCustomerId(customerId)
+  const [customerData, setCustomerData] = useState(() =>
+    verificationStore.getBiometricProfileOverride(customerId)
+  );
+  const [mySensors, setMySensors] = useState(() =>
+    verificationStore.getSensorsByCustomerId(customerId)
   );
   const [myTickets, setMyTickets] = useState(() =>
     verificationStore.getTicketsByCustomer(customerId)
   );
+  const [activeResultTicket, setActiveResultTicket] = useState(() => {
+    const tickets = verificationStore.getTicketsByCustomer(customerId);
+    return tickets.find((t) => t.status === 'CONSUMED' && t.resultSummary) || null;
+  });
+  const [statusBanner, setStatusBanner] = useState(null);
 
-  // One-Time Measurement Verification Form State
-  const [inputSensorCode, setInputSensorCode] = useState(
-    () => verificationStore.getSensorByCustomerId(customerId)?.sensorCode || 'SN-INS-2026-8801'
-  );
-  const [inputTicketCode, setInputTicketCode] = useState('');
-  const [verifyFeedback, setVerifyFeedback] = useState(null); // { type: 'error'|'consumed'|'success', message, ticket }
+  // Biometric Profile Edit Modal
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
+  const [editWeightKg, setEditWeightKg] = useState('70');
+  const [editHeightCm, setEditHeightCm] = useState('170');
+  const [editShoeSizeEu, setEditShoeSizeEu] = useState('41');
+  const [editMedicalNotes, setEditMedicalNotes] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileFormError, setProfileFormError] = useState('');
 
-  // Live Measurement Simulation State (2-Phase Commit: RESERVED -> CONSUMED)
-  const [isMeasuring, setIsMeasuring] = useState(false);
-  const [measureProgress, setMeasureProgress] = useState(0);
-  const [activeResultTicket, setActiveResultTicket] = useState(null);
+  // Manual Serial Activation Modal
+  const [isActivateModalOpen, setIsActivateModalOpen] = useState(false);
+  const [serialInput, setSerialInput] = useState('');
+  const [serialSize, setSerialSize] = useState('M');
+  const [serialLabel, setSerialLabel] = useState('');
+  const [isActivating, setIsActivating] = useState(false);
+  const [activateError, setActivateError] = useState('');
 
-  // 2D Heatmap Modal State
+  // Heatmap Modal
   const [activeHeatmapSession, setActiveHeatmapSession] = useState(null);
   const [activeFootsteps, setActiveFootsteps] = useState([]);
   const [isHeatmapOpen, setIsHeatmapOpen] = useState(false);
 
-  const refreshMyVerificationData = useCallback(() => {
-    const sensor = verificationStore.getSensorByCustomerId(customerId);
+  const refreshLocalData = useCallback(() => {
+    const sensors = verificationStore.getSensorsByCustomerId(customerId);
     const tickets = verificationStore.getTicketsByCustomer(customerId);
-    setMySensor(sensor);
+    setMySensors(sensors);
     setMyTickets(tickets);
-    if (sensor?.sensorCode) {
-      setInputSensorCode((prev) => prev || sensor.sensorCode);
-    }
     const latestConsumed = tickets.find((t) => t.status === 'CONSUMED' && t.resultSummary);
     if (latestConsumed) {
       setActiveResultTicket((prev) => prev || latestConsumed);
@@ -79,130 +98,210 @@ export const MyProfile = () => {
 
   useEffect(() => {
     let mounted = true;
+
     customerApi
       .getCustomerById(customerId)
       .then((data) => {
         if (mounted && data) {
-          setCustomerData(data);
+          const override = verificationStore.getBiometricProfileOverride(customerId);
+          setCustomerData(override ? { ...data, ...override } : data);
         }
       })
       .catch(() => {
-        // Fallback to local profile
+        // Offline fallback uses local override
       });
-    refreshMyVerificationData();
+
+    paymentApi
+      .getWalletSummary(customerId)
+      .then((summary) => {
+        if (mounted && summary?.devices?.length > 0) {
+          const synced = verificationStore.syncDevicesFromBackend(
+            customerId,
+            summary.devices,
+            user?.displayName || user?.username || 'Khách hàng'
+          );
+          setMySensors(synced);
+        }
+      })
+      .catch(() => {
+        // Offline fallback
+      });
+
     return () => {
       mounted = false;
     };
-  }, [customerId, refreshMyVerificationData]);
+  }, [customerId, user?.displayName, user?.username]);
+
+  const primarySensor = mySensors[0] || null;
 
   const profile = {
     id: customerData?.id || customerId,
     fullName:
       customerData?.fullName ||
       user?.displayName?.replace('Khách hàng: ', '')?.replace('Bệnh nhân: ', '') ||
-      'Lê Hoàng Nam',
-    shoeSizeEu: customerData?.shoeSizeEu || mySensor?.shoeSizeEu || 42.0,
-    weightKg: customerData?.weightKg || 74.0,
-    heightCm: customerData?.heightCm || 175.0,
+      user?.username ||
+      'Khách hàng mới',
+    shoeSizeEu: Number(customerData?.shoeSizeEu || primarySensor?.shoeSizeEu || 42.0),
+    weightKg: Number(customerData?.weightKg || 70.0),
+    heightCm: Number(customerData?.heightCm || 170.0),
+    medicalNotes: customerData?.medicalNotes || '',
   };
 
-  const availableTickets = myTickets.filter((t) => t.status === 'ISSUED');
-  const consumedTickets = myTickets.filter((t) => t.status === 'CONSUMED');
+  const consumedScans = myTickets.filter((t) => t.status === 'CONSUMED');
 
-  const handleStartVerifyAndMeasure = async (e) => {
+  const openEditProfileModal = () => {
+    setEditWeightKg(String(profile.weightKg));
+    setEditHeightCm(String(profile.heightCm));
+    setEditShoeSizeEu(String(profile.shoeSizeEu));
+    setEditMedicalNotes(profile.medicalNotes || '');
+    setProfileFormError('');
+    setIsEditProfileOpen(true);
+  };
+
+  const handleSaveBiometricProfile = async (e) => {
     e.preventDefault();
-    setVerifyFeedback(null);
+    setProfileFormError('');
 
-    const check = verificationStore.verifyAndReserveTicket(inputSensorCode, inputTicketCode);
-    if (!check.valid) {
-      if (check.alreadyConsumed) {
-        setVerifyFeedback({
-          type: 'consumed',
-          message: check.message,
-          ticket: check.ticket,
-        });
-      } else {
-        setVerifyFeedback({
-          type: 'error',
-          message: check.message,
-        });
-      }
+    const w = parseFloat(editWeightKg);
+    const h = parseFloat(editHeightCm);
+    const shoe = parseFloat(editShoeSizeEu);
+
+    if (Number.isNaN(w) || w < 20 || w > 220) {
+      setProfileFormError('Cân nặng phải nằm trong khoảng 20 – 220 kg.');
+      return;
+    }
+    if (Number.isNaN(h) || h < 90 || h > 230) {
+      setProfileFormError('Chiều cao phải nằm trong khoảng 90 – 230 cm.');
+      return;
+    }
+    if (Number.isNaN(shoe) || shoe < 28 || shoe > 50) {
+      setProfileFormError('Cỡ giày EU phải nằm trong khoảng 28 – 50.');
       return;
     }
 
-    // Valid unused ticket + valid sensor! Start 50Hz FSR acquisition
-    setIsMeasuring(true);
-    setMeasureProgress(15);
+    setIsSavingProfile(true);
+    const patch = {
+      weightKg: w,
+      heightCm: h,
+      shoeSizeEu: shoe,
+      medicalNotes: editMedicalNotes.trim(),
+    };
 
-    const step1 = setTimeout(() => setMeasureProgress(45), 600);
-    const step2 = setTimeout(() => setMeasureProgress(80), 1200);
+    try {
+      const updated = await customerApi.updateCustomer(customerId, {
+        ...(customerData || {}),
+        fullName: profile.fullName,
+        ...patch,
+      });
+      setCustomerData(updated || { ...(customerData || {}), ...patch });
+    } catch {
+      setCustomerData((prev) => ({ ...(prev || {}), ...patch }));
+    }
 
-    setTimeout(async () => {
-      clearTimeout(step1);
-      clearTimeout(step2);
-      setMeasureProgress(100);
-
-      const newSessionId = `SESS-${Date.now().toString().slice(-6)}`;
-      try {
-        await sessionApi.createSession({
-          id: newSessionId,
-          customerId: profile.id,
-          deviceMac: check.sensor.deviceMac,
-          activityType: 'walking',
-          status: 'COMPLETED',
-          notes: `Đo bằng mã 1 lần ${check.ticket.code} trên cảm biến ${check.sensor.sensorCode}`,
-        });
-      } catch {
-        // Offline graceful completion
-      }
-
-      const consumedTicket = verificationStore.consumeTicketWithResult(
-        check.ticket.code,
-        newSessionId
-      );
-
-      setIsMeasuring(false);
-      setMeasureProgress(0);
-      setInputTicketCode('');
-      refreshMyVerificationData();
-
-      if (consumedTicket) {
-        setActiveResultTicket(consumedTicket);
-        setVerifyFeedback({
-          type: 'success',
-          message: `Đo hoàn tất! Mã "${consumedTicket.code}" đã được khóa (1/1 lượt) và thông số bàn chân mới đã được trích xuất.`,
-          ticket: consumedTicket,
-        });
-      }
-    }, 1800);
+    verificationStore.saveBiometricProfileOverride(customerId, patch);
+    setIsSavingProfile(false);
+    setIsEditProfileOpen(false);
+    setStatusBanner({
+      type: 'success',
+      message: `Đã cập nhật hồ sơ cơ sinh học: Cỡ giày EU ${shoe} • ${h} cm • ${w} kg.`,
+    });
   };
 
-  const handleOpenHeatmapForTicket = (ticket) => {
-    const p = ticket?.resultSummary?.pressures;
-    setActiveHeatmapSession({
-      id: `${ticket?.sessionId || 'SESS-2026'} • Mã: ${ticket?.code || ''}`,
-    });
-    if (p) {
-      setActiveFootsteps([
-        {
-          durationMs: 630,
-          footSide: 'right',
-          peakPressureP0: p.p0,
-          peakPressureP1: p.p1,
-          peakPressureP2: p.p2,
-          peakPressureP3: p.p3,
-          peakPressureP4: p.p4,
-          peakPressureP5: p.p5,
-        },
-      ]);
-    } else {
-      setActiveFootsteps([]);
+  const handleActivateSerial = async (e) => {
+    e.preventDefault();
+    setActivateError('');
+    if (!serialInput.trim()) {
+      setActivateError('Vui lòng nhập mã Serial in trên hộp thiết bị (vd: 8809 hoặc SN-INS-2026-8809).');
+      return;
     }
+
+    setIsActivating(true);
+    let backendDevice = null;
+    try {
+      const res = await paymentApi.activateDeviceBySerial(customerId, {
+        sensorCode: serialInput.trim(),
+        deviceSize: serialSize,
+        deviceLabel: serialLabel.trim(),
+      });
+      backendDevice = res?.device || null;
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status === 400 || status === 409 || status === 403) {
+        setActivateError(err?.response?.data?.message || 'Không thể kích hoạt mã thiết bị này.');
+        setIsActivating(false);
+        return;
+      }
+      // Offline preview fallback when payment-service is unreachable
+    }
+
+    const localRes = verificationStore.activateDeviceBySerial({
+      customerId,
+      customerName: profile.fullName,
+      rawSerial: backendDevice?.sensorCode || serialInput.trim(),
+      deviceSize: backendDevice?.deviceSize || serialSize,
+      deviceLabel: backendDevice?.deviceLabel || serialLabel.trim(),
+    });
+
+    setIsActivating(false);
+    if (!localRes.ok) {
+      setActivateError(localRes.message);
+      return;
+    }
+
+    refreshLocalData();
+    setSerialInput('');
+    setSerialLabel('');
+    setIsActivateModalOpen(false);
+    setStatusBanner({
+      type: 'success',
+      message: `${localRes.message} Bạn có thể vào Trạm Quét để hiệu chuẩn và đo không giới hạn ngay.`,
+    });
+  };
+
+  const handleOpenHeatmapForScan = (ticket, scanNumberLabel = '') => {
+    const summary = ticket?.resultSummary;
+    const rightP = summary?.rightPressures || summary?.pressures;
+    const leftP = summary?.leftPressures;
+    const devShort = getSensorShortCode(ticket?.sensorCode || primarySensor?.sensorCode);
+    setActiveHeatmapSession({
+      id: `${scanNumberLabel || 'Kết quả đo'} • Thiết bị #${devShort}`,
+      symmetryPct: summary?.symmetryPct ?? null,
+    });
+    const steps = [];
+    if (leftP) {
+      steps.push({
+        durationMs: 635,
+        footSide: 'left',
+        peakPressureP0: leftP.p0,
+        peakPressureP1: leftP.p1,
+        peakPressureP2: leftP.p2,
+        peakPressureP3: leftP.p3,
+        peakPressureP4: leftP.p4,
+        peakPressureP5: leftP.p5,
+      });
+    }
+    if (rightP) {
+      steps.push({
+        durationMs: 630,
+        footSide: 'right',
+        peakPressureP0: rightP.p0,
+        peakPressureP1: rightP.p1,
+        peakPressureP2: rightP.p2,
+        peakPressureP3: rightP.p3,
+        peakPressureP4: rightP.p4,
+        peakPressureP5: rightP.p5,
+      });
+    }
+    setActiveFootsteps(steps);
     setIsHeatmapOpen(true);
   };
 
   const currentResult = activeResultTicket?.resultSummary || {
+    scanMode: 'both',
     archIndex: 0.28,
+    leftArchIndex: 0.27,
+    rightArchIndex: 0.28,
+    symmetryPct: 93.4,
     archType: 'Bàn chân bẹt độ II (Flatfoot)',
     archSupportMm: 18.5,
     tpuHardness: 'TPU Shore 92A',
@@ -210,545 +309,683 @@ export const MyProfile = () => {
     peakKpa: 280,
     steps: 42,
     pressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
+    leftPressures: { p0: 268, p1: 226, p2: 198, p3: 156, p4: 92, p5: 68 },
+    rightPressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
   };
 
-  const livePressures = currentResult.pressures || {
-    p0: 280,
-    p1: 240,
-    p2: 210,
-    p3: 160,
-    p4: 98,
-    p5: 72,
-  };
+  const rightPressures = currentResult.rightPressures || currentResult.pressures;
+  const leftPressures = currentResult.leftPressures || null;
 
   return (
-    <div className="space-y-5">
-      {/* BENTO ROW 1: CUSTOMER IDENTITY & BOUND SENSOR TELEMETRY STRIP */}
+    <div className="space-y-6">
+      {/* BENTO ROW 1: BIOMETRIC PROFILE SUMMARY & UNLIMITED SCAN STATUS */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left 8 Cols: Customer & Hardware Ownership Tile */}
-        <div className="lg:col-span-8 glass-card rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5 border border-white/10">
+        {/* Left 7 Cols: Customer Personal Summary & Biometric Edit */}
+        <div className="lg:col-span-7 glass-card rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-br from-white via-teal-50/40 to-sky-50/40">
           <div className="space-y-2">
-            <div className="inline-flex items-center space-x-2 px-3 py-1 bg-[#22C55E]/15 border border-[#22C55E]/30 rounded-full text-[#22C55E] text-xs font-mono font-bold">
-              <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>TRẠM ĐO CẢM BIẾN & XÁC THỰC MÃ 1 LẦN</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F8FAFC] font-mono">
-              {profile.fullName}
-            </h1>
-            <p className="text-xs text-[#94A3B8]">
-              Mã người mua: <span className="font-mono text-[#F8FAFC] font-bold">{profile.id}</span> • Cỡ lót cảm biến:{' '}
-              <span className="font-mono text-[#22C55E] font-bold">EU {profile.shoeSizeEu}</span> • Thể trạng:{' '}
-              <span className="font-mono text-[#F8FAFC]">{profile.heightCm}cm / {profile.weightKg}kg</span>
-            </p>
-          </div>
-
-          <div className="px-4 py-3.5 rounded-2xl bg-[#0F172A] border border-[#38BDF8]/40 shrink-0">
-            <div className="flex items-center space-x-1.5 text-[10px] font-mono uppercase text-[#38BDF8] font-bold">
-              <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>MÃ CẢM BIẾN SỞ HỮU (SENSOR ID)</span>
-            </div>
-            <div className="text-base font-mono font-bold text-[#F8FAFC] mt-1 tracking-wide">
-              {mySensor?.sensorCode || 'SN-INS-2026-8801'}
-            </div>
-            <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5">
-              BLE MAC: {mySensor?.deviceMac || 'E4:65:B8:1A:2B:3C'}
-            </div>
-          </div>
-        </div>
-
-        {/* Right 4 Cols: One-Time Ticket Balance Bento Tile */}
-        <div className="lg:col-span-4 glass-card rounded-3xl p-6 flex flex-col justify-between border border-[#22C55E]/30">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono uppercase tracking-wider text-[#94A3B8] font-bold">
-              HẠN MỨC MÃ ĐO 1 LẦN
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30 font-mono text-[11px] font-bold">
-              1 MÃ = 1 LƯỢT ĐO
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 my-3">
-            <div className="p-3 rounded-2xl bg-[#0F172A]/90 border border-[#22C55E]/30">
-              <span className="text-[11px] text-[#94A3B8] block">Chưa Sử Dụng</span>
-              <span className="text-2xl font-mono font-bold text-[#22C55E] tabular-nums">
-                {availableTickets.length} <span className="text-xs font-sans font-normal">mã</span>
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 bg-teal-100/80 text-teal-800 rounded-full text-xs font-bold">
+                <Footprints className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                <span>Hồ Sơ Cơ Sinh Học &amp; Thiết Bị</span>
               </span>
-            </div>
-            <div className="p-3 rounded-2xl bg-[#0F172A]/90 border border-white/10">
-              <span className="text-[11px] text-[#94A3B8] block">Đã Đo (Khóa)</span>
-              <span className="text-2xl font-mono font-bold text-[#38BDF8] tabular-nums">
-                {consumedTickets.length} <span className="text-xs font-sans font-normal">lượt</span>
-              </span>
-            </div>
-          </div>
-
-          <div className="text-[11px] text-[#94A3B8] flex items-center space-x-1.5">
-            <Lock className="w-3.5 h-3.5 text-[#22C55E] shrink-0" aria-hidden="true" />
-            <span>Mỗi mã tự động khóa sau khi hoàn tất phiên đo</span>
-          </div>
-        </div>
-      </div>
-
-      {/* BENTO ROW 2: VERIFICATION TERMINAL (LEFT 7 COLS) + LIVE 2D INSOLE TELEMETRY (RIGHT 5 COLS) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Left 7 Cols: One-Time Code Verification & Sensor Measurement Station */}
-        <div className="lg:col-span-7 glass-card rounded-3xl overflow-hidden flex flex-col justify-between border border-white/15">
-          <div className="px-6 py-4 bg-[#0F172A]/60 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 rounded-xl bg-[#22C55E]/15 border border-[#22C55E]/40 text-[#22C55E] flex items-center justify-center">
-                <KeyRound className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-[#F8FAFC] font-mono">
-                  Xác Thực Mã 1 Lần & Kích Hoạt Cảm Biến
-                </h2>
-                <p className="text-xs text-[#94A3B8]">
-                  Nhập Mã Cảm Biến + Mã Lượt Đo 1 Lần được cấp để đo và lấy thông số mới
-                </p>
-              </div>
-            </div>
-
-            <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-[#272F42] text-[#22C55E] border border-[#22C55E]/30 text-[11px] font-mono font-bold">
-              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>SHA-256 VERIFY</span>
-            </span>
-          </div>
-
-          <div className="p-6 space-y-5 flex-1 flex flex-col justify-between">
-            {/* Quick-Select Unused Codes Assigned to This Customer */}
-            <div className="p-4 rounded-2xl bg-[#0F172A]/85 border border-white/10">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                <span className="text-xs font-bold text-[#F8FAFC] font-mono flex items-center space-x-1.5">
-                  <Sparkles className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-                  <span>MÃ LƯỢT ĐO CHƯA DÙNG CỦA BẠN ({availableTickets.length} MÃ):</span>
-                </span>
-                <span className="text-[11px] text-[#94A3B8]">
-                  Nhấn vào mã để điền nhanh vào ô xác thực
-                </span>
-              </div>
-
-              {availableTickets.length === 0 ? (
-                <div className="p-3.5 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#FDE68A] text-xs">
-                  Bạn đã sử dụng hết các mã lượt đo hiện có. Vui lòng liên hệ người bán để mua thêm lượt đo mới.
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2.5">
-                  {availableTickets.map((t) => {
-                    const isPicked = inputTicketCode === t.code;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setInputSensorCode(t.sensorCode);
-                          setInputTicketCode(t.code);
-                          setVerifyFeedback(null);
-                        }}
-                        className={`px-3.5 py-2 rounded-xl font-mono text-xs font-bold border transition cursor-pointer flex items-center space-x-2 ${
-                          isPicked
-                            ? 'bg-[#22C55E] text-[#0F172A] border-[#22C55E] shadow-[0_0_20px_rgba(34,197,94,0.35)]'
-                            : 'bg-[#1B2336] hover:bg-[#272F42] text-[#F8FAFC] border-white/15'
-                        }`}
-                      >
-                        <span>{t.code}</span>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                            isPicked
-                              ? 'bg-[#0F172A]/20 text-[#0F172A]'
-                              : 'bg-[#22C55E]/15 text-[#22C55E]'
-                          }`}
-                        >
-                          1 LƯỢT
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Verification & Start Measurement Form */}
-            <form onSubmit={handleStartVerifyAndMeasure} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label
-                    htmlFor="verify-sensor-code"
-                    className="block text-xs font-bold text-[#F8FAFC] mb-1.5 font-mono"
-                  >
-                    1. Mã Thiết Bị Cảm Biến (Sensor ID)
-                  </label>
-                  <input
-                    id="verify-sensor-code"
-                    type="text"
-                    value={inputSensorCode}
-                    onChange={(e) => setInputSensorCode(e.target.value.toUpperCase())}
-                    placeholder="VD: SN-INS-2026-8801"
-                    required
-                    className="w-full px-3.5 py-3 text-sm font-mono font-bold border border-[#475569] rounded-xl bg-[#0F172A] text-[#38BDF8] focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/30"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="verify-ticket-code"
-                    className="block text-xs font-bold text-[#F8FAFC] mb-1.5 font-mono"
-                  >
-                    2. Mã Lượt Đo 1 Lần (One-Time Code)
-                  </label>
-                  <input
-                    id="verify-ticket-code"
-                    type="text"
-                    value={inputTicketCode}
-                    onChange={(e) => setInputTicketCode(e.target.value.toUpperCase())}
-                    placeholder="MEAS-XXXX-XXXX-XXXX"
-                    required
-                    className="w-full px-3.5 py-3 text-sm font-mono font-bold tracking-wider border border-[#22C55E]/50 rounded-xl bg-[#0F172A] text-[#22C55E] placeholder-[#94A3B8]/50 focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/30"
-                  />
-                </div>
-              </div>
-
               <button
-                type="submit"
-                disabled={isMeasuring}
-                className="w-full flex items-center justify-center space-x-2 py-3.5 px-5 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-sm shadow-[0_0_25px_rgba(34,197,94,0.35)] transition cursor-pointer disabled:opacity-60 min-h-[48px]"
+                type="button"
+                onClick={openEditProfileModal}
+                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-white hover:bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-bold transition cursor-pointer"
               >
-                <Activity className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                <span>
-                  {isMeasuring
-                    ? 'ĐANG ĐO ÁP LỰC CẢM BIẾN 50HZ...'
-                    : 'XÁC THỰC MÃ & BẮT ĐẦU ĐO THÔNG SỐ'}
-                </span>
+                <Sliders className="w-3 h-3" aria-hidden="true" />
+                <span>Cập nhật chỉ số</span>
               </button>
-            </form>
-
-            {/* Live 50Hz FSR Acquisition Progress Bar */}
-            {isMeasuring && (
-              <div className="p-4 rounded-2xl bg-[#0F172A] text-[#F8FAFC] space-y-2.5 border border-[#22C55E]/40">
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="font-bold text-[#22C55E] flex items-center space-x-2">
-                    <Activity className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>
-                      Đang thu thập 6 điểm FSR (50Hz) từ cảm biến {inputSensorCode}...
-                    </span>
-                  </span>
-                  <span className="font-bold text-[#38BDF8]">{measureProgress}%</span>
-                </div>
-                <div className="w-full h-2.5 bg-[#1B2336] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#22C55E] to-[#38BDF8] transition-all duration-300"
-                    style={{ width: `${measureProgress}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Security Verification Status Feedback */}
-            {verifyFeedback && (
-              <div
-                role="alert"
-                className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  verifyFeedback.type === 'success'
-                    ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#F8FAFC]'
-                    : verifyFeedback.type === 'consumed'
-                    ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FDE68A]'
-                    : 'bg-[#EF4444]/15 border-[#EF4444]/40 text-[#FCA5A5]'
-                }`}
-              >
-                <div className="flex items-start space-x-2.5">
-                  {verifyFeedback.type === 'success' ? (
-                    <CheckCircle2
-                      className="w-5 h-5 text-[#22C55E] shrink-0 mt-0.5"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <AlertCircle
-                      className={`w-5 h-5 shrink-0 mt-0.5 ${
-                        verifyFeedback.type === 'consumed' ? 'text-[#F59E0B]' : 'text-[#EF4444]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="leading-relaxed font-medium">{verifyFeedback.message}</div>
-                </div>
-
-                {verifyFeedback.ticket && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveResultTicket(verifyFeedback.ticket);
-                      handleOpenHeatmapForTicket(verifyFeedback.ticket);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-[#0F172A] hover:bg-[#272F42] text-[#22C55E] border border-[#22C55E]/40 font-mono font-bold text-xs shrink-0 transition cursor-pointer"
-                  >
-                    Mở Bản Đồ 2D
-                  </button>
-                )}
-              </div>
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
+              Xin chào, {profile.fullName}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600">
+              Cỡ giày:{' '}
+              <strong className="text-teal-700 font-bold font-mono">EU {profile.shoeSizeEu}</strong> • Chiều cao / Cân nặng:{' '}
+              <strong className="text-slate-800 font-mono">
+                {profile.heightCm} cm / {profile.weightKg} kg
+              </strong>
+            </p>
+            {profile.medicalNotes && (
+              <p className="text-xs text-slate-500 italic">Ghi chú: {profile.medicalNotes}</p>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/my-scan')}
+            className="inline-flex items-center justify-center space-x-2 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-xs sm:text-sm shadow-md shadow-teal-600/20 transition cursor-pointer shrink-0 min-h-[48px]"
+          >
+            <Activity className="w-4 h-4" aria-hidden="true" />
+            <span>Quét Thông Số Mới</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
         </div>
 
-        {/* Right 5 Cols: Interactive 2D 6-Sensor Plantar Insole Telemetry Visualizer */}
-        <div className="lg:col-span-5 glass-card rounded-3xl p-6 flex flex-col justify-between border border-white/15">
-          <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
+        {/* Right 5 Cols: Unlimited Scan Status & Device Activation */}
+        <div className="lg:col-span-5 glass-card rounded-3xl p-6 flex flex-col justify-between bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/60 border-emerald-200">
+          <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[#38BDF8] font-bold block">
-                LIVE PLANTAR TELEMETRY (6 FSR)
+              <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 block">
+                Chế Độ Đo &amp; Thiết Bị
               </span>
-              <h3 className="text-sm font-bold text-[#F8FAFC] font-mono">
-                Bản Đồ Áp Lực Lòng Bàn Chân
-              </h3>
+              <span className="text-xs text-slate-500">
+                Mua thiết bị 1 lần • Quét thoải mái trọn đời
+              </span>
             </div>
             <button
               type="button"
-              onClick={() =>
-                handleOpenHeatmapForTicket(activeResultTicket || consumedTickets[0])
-              }
-              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-[#272F42] hover:bg-[#334155] text-[#F8FAFC] border border-white/10 text-xs font-mono font-semibold transition cursor-pointer"
+              onClick={() => {
+                setActivateError('');
+                setIsActivateModalOpen(true);
+              }}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-xs shadow-2xs transition cursor-pointer shrink-0 min-h-[38px]"
             >
-              <Eye className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
-              <span>Phóng To 2D</span>
+              <KeyRound className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              <span>Nhập mã Serial</span>
             </button>
           </div>
 
-          <div className="my-4 grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-            {/* SVG Plantar Foot */}
-            <div className="sm:col-span-6 flex justify-center">
-              <div className="w-40 h-68 p-2 rounded-2xl bg-[#0F172A]/90 border border-white/10 flex items-center justify-center">
-                <svg
-                  viewBox="0 0 200 360"
-                  className="w-full h-full"
-                  role="img"
-                  aria-label="Sơ đồ 6 cảm biến áp lực lòng bàn chân"
+          <div className="grid grid-cols-2 gap-3 mt-4">
+            <div className="p-3.5 rounded-2xl bg-white border border-emerald-200 shadow-2xs">
+              <span className="text-xs text-slate-500 block">Quyền quét</span>
+              <span className="text-lg sm:text-xl font-extrabold text-emerald-700 flex items-center space-x-1.5 mt-0.5">
+                <InfinityIcon className="w-5 h-5" aria-hidden="true" />
+                <span>Không giới hạn</span>
+              </span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
+              <span className="text-xs text-slate-500 block">Đã thực hiện</span>
+              <span className="text-2xl sm:text-3xl font-extrabold text-sky-700 font-mono tabular-nums">
+                {consumedScans.length}{' '}
+                <span className="text-xs font-sans font-semibold text-slate-600">phiên</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {statusBanner && (
+        <div
+          role="status"
+          className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center space-x-2.5">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" aria-hidden="true" />
+            <span className="font-medium">{statusBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+            aria-label="Đóng thông báo"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* BENTO ROW 2: EXTRACTED PARAMETERS & OWNED DEVICES (LEFT 7 COLS) + DUAL-FOOT MAP (RIGHT 5 COLS) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <div className="lg:col-span-7 glass-card rounded-3xl p-6 flex flex-col justify-between space-y-5">
+          {consumedScans.length > 0 ? (
+            <div>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+                <div className="flex items-center space-x-2.5">
+                  <Footprints className="w-5 h-5 text-teal-600" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      Thông Số Bàn Chân &amp; Đề Xuất Lót Giày Của Bạn
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {primarySensor
+                        ? `Phân tích từ Thiết bị #${getSensorShortCode(
+                            activeResultTicket?.sensorCode || primarySensor?.sensorCode
+                          )}`
+                        : 'Tài khoản chưa liên kết thiết bị cảm biến'}
+                    </p>
+                  </div>
+                </div>
+                {currentResult.symmetryPct != null && (
+                  <span className="inline-flex items-center space-x-1 px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-extrabold font-mono">
+                    <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Đối xứng {currentResult.symmetryPct}%</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs mt-4">
+                <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-200 bento-animate">
+                  <span className="text-xs text-teal-800 font-bold block mb-1">
+                    Chỉ Số Vòm Chân (Arch Index)
+                  </span>
+                  <div className="flex items-baseline space-x-2">
+                    <span className="text-2xl font-extrabold text-teal-950 font-mono tabular-nums">
+                      {currentResult.archIndex}
+                    </span>
+                    {currentResult.leftArchIndex != null && currentResult.rightArchIndex != null && (
+                      <span className="text-[11px] font-mono text-teal-700 font-semibold">
+                        (Trái {currentResult.leftArchIndex} • Phải {currentResult.rightArchIndex})
+                      </span>
+                    )}
+                  </div>
+                  <span className="block text-xs font-bold text-teal-700 mt-1">
+                    {currentResult.archType}
+                  </span>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200 bento-animate">
+                  <span className="text-xs text-sky-900 font-bold block mb-1">
+                    Độ Cao Đệm Nâng Vòm Đề Xuất
+                  </span>
+                  <span className="text-2xl font-extrabold text-sky-800 font-mono tabular-nums">
+                    {currentResult.archSupportMm} mm
+                  </span>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Hỗ trợ nâng vòm trong &amp; giữ thẳng trục cổ chân
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 bento-animate">
+                  <span className="text-xs text-slate-700 font-bold block mb-1">
+                    Độ Cứng Đệm Lót Giày
+                  </span>
+                  <span className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
+                    {currentResult.tpuHardness}
+                  </span>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Hiệu chỉnh theo cân nặng {profile.weightKg} kg &amp; cỡ EU {profile.shoeSizeEu}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 bento-animate">
+                  <span className="text-xs text-slate-700 font-bold block mb-1">
+                    Đệm Giảm Chấn Gót Chân
+                  </span>
+                  <span className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
+                    {currentResult.heelCup}
+                  </span>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Áp lực đỉnh ghi nhận: {currentResult.peakKpa} kPa
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <FootSelfCheckCard
+              embedded
+              hasDevice={Boolean(primarySensor)}
+              onAction={() => navigate(primarySensor ? '/my-scan' : '/buy-device')}
+              actionLabel={primarySensor ? 'Quét Kiểm Tra Ngay' : 'Xem Bộ Lót Cảm Biến'}
+            />
+          )}
+
+          {/* Owned Devices Summary Strip */}
+          <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center space-x-3">
+              <div className="w-9 h-9 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+                <Cpu className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div>
+                <div className="text-xs font-extrabold text-slate-900">
+                  Thiết bị cảm biến trong tài khoản ({mySensors.length} thiết bị)
+                </div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {mySensors.length > 0
+                    ? mySensors
+                        .map(
+                          (s) =>
+                            `Thiết bị #${s.shortCode || getSensorShortCode(s.sensorCode)} (EU ${s.shoeSizeEu})`
+                        )
+                        .join(' • ')
+                    : 'Chưa có thiết bị nào. Bạn có thể đặt mua mới hoặc nhập Mã Serial trên hộp để kích hoạt.'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActivateError('');
+                  setIsActivateModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition cursor-pointer"
+              >
+                + Kích hoạt Serial
+              </button>
+              {mySensors.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => navigate('/my-scan')}
+                  className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition cursor-pointer shadow-xs"
                 >
-                  <path
-                    d="M 100 20 C 130 20, 150 45, 150 85 C 150 120, 145 150, 142 180 C 140 215, 136 250, 130 280 C 125 315, 115 340, 100 340 C 85 340, 75 315, 70 280 C 65 245, 58 210, 60 170 C 62 130, 52 90, 68 45 C 76 25, 90 20, 100 20 Z"
-                    fill="#1B2336"
-                    stroke="#475569"
-                    strokeWidth="2.5"
-                  />
-                  <path
-                    d="M 63 52 Q 102 42 146 62"
-                    fill="none"
-                    stroke="#334155"
-                    strokeWidth="1.5"
-                    strokeDasharray="3 3"
-                  />
+                  Vào Trạm Quét →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate('/buy-device')}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                >
+                  Đặt Mua Thiết Bị →
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right 5 Cols: 2D Dual-Foot Plantar Pressure Map or Promo Card */}
+        {primarySensor ? (
+          <div className="lg:col-span-5 glass-card rounded-3xl p-6 flex flex-col justify-between">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Bản Đồ Áp Lực 2 Bàn Chân
+                </h3>
+                <p className="text-xs text-slate-500">
+                  So sánh phân bố 6 vùng cảm biến Trái – Phải
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenHeatmapForScan(
+                    activeResultTicket || consumedScans[0],
+                    'Chi tiết bàn chân'
+                  )
+                }
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                <span>Phóng to</span>
+              </button>
+            </div>
+
+            {leftPressures ? (
+              <div className="my-4 space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col items-center">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                      Chân Trái • AI {currentResult.leftArchIndex}
+                    </span>
+                    <div className="w-36 h-60 p-2 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
+                      <ThermalFootMap
+                        pressures={leftPressures}
+                        footSide="left"
+                        className="w-full h-full"
+                        ariaLabel="Bản đồ áp lực bàn chân trái"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-center">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                      Chân Phải • AI {currentResult.rightArchIndex}
+                    </span>
+                    <div className="w-36 h-60 p-2 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
+                      <ThermalFootMap
+                        pressures={rightPressures}
+                        footSide="right"
+                        className="w-full h-full"
+                        ariaLabel="Bản đồ áp lực bàn chân phải"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Compact Left vs Right peak comparison */}
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
                   {INLINE_SENSOR_POINTS.map((pt) => {
-                    const val = livePressures[pt.id] || 0;
-                    const clr = getKpaColor(val);
+                    const lv = leftPressures[pt.id] || 0;
+                    const rv = rightPressures[pt.id] || 0;
+                    const clr = getKpaColor(Math.max(lv, rv));
                     return (
-                      <g key={pt.id}>
-                        <circle
-                          cx={pt.cx}
-                          cy={pt.cy}
-                          r={pt.r * 1.35}
-                          fill={clr.fill}
-                          fillOpacity="0.22"
-                        />
-                        <circle
-                          cx={pt.cx}
-                          cy={pt.cy}
-                          r={pt.r}
-                          fill={clr.fill}
-                          stroke={clr.stroke}
-                          strokeWidth="2"
-                        />
-                        <text
-                          x={pt.cx}
-                          y={pt.cy + 4}
-                          textAnchor="middle"
-                          fontSize="10"
-                          fontWeight="bold"
-                          fill="#0F172A"
-                        >
-                          {val}
-                        </text>
-                      </g>
+                      <div
+                        key={pt.id}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
+                      >
+                        <div className="flex items-center space-x-1.5 truncate">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: clr.fill }}
+                          />
+                          <span className="text-slate-600 font-medium truncate">{pt.label}</span>
+                        </div>
+                        <span className="font-mono font-bold text-slate-900 shrink-0 ml-1">
+                          {lv}/{rv}
+                        </span>
+                      </div>
                     );
                   })}
-                </svg>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="my-4 flex justify-center">
+                <div className="w-44 h-72 p-2.5 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
+                  <ThermalFootMap
+                    pressures={rightPressures}
+                    footSide="right"
+                    className="w-full h-full"
+                    ariaLabel="Bản đồ nhiệt 6 cảm biến áp lực lòng bàn chân"
+                  />
+                </div>
+              </div>
+            )}
 
-            {/* 6-Sensor Readout List */}
-            <div className="sm:col-span-6 space-y-2">
-              {INLINE_SENSOR_POINTS.map((pt) => {
-                const val = livePressures[pt.id] || 0;
-                const clr = getKpaColor(val);
-                return (
-                  <div
-                    key={pt.id}
-                    className="px-3 py-2 rounded-xl bg-[#0F172A]/85 border border-white/10 flex items-center justify-between text-xs font-mono"
-                  >
-                    <div className="flex items-center space-x-2">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: clr.fill }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-[#94A3B8]">{pt.label}</span>
-                    </div>
-                    <span className="font-bold text-[#F8FAFC] tabular-nums">{val} kPa</span>
-                  </div>
-                );
-              })}
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <span>
+                Đo trên:{' '}
+                <strong className="text-teal-700 font-mono">
+                  Thiết bị #{getSensorShortCode(activeResultTicket?.sensorCode || primarySensor?.sensorCode)}
+                </strong>
+              </span>
+              <span>{currentResult.steps} bước chân</span>
             </div>
           </div>
-
-          <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] font-mono text-[#94A3B8]">
-            <span>
-              Mã đo đang hiển thị:{' '}
-              <strong className="text-[#22C55E]">
-                {activeResultTicket?.code || 'MEAS-9F4A-7C2E-1B8D'}
-              </strong>
-            </span>
-            <span>{currentResult.steps} bước</span>
+        ) : (
+          <div className="lg:col-span-5 flex">
+            <InsolePromoCard onBuyDevice={() => navigate('/buy-device')} />
           </div>
-        </div>
+        )}
       </div>
 
-      {/* BENTO ROW 3: 4 EXTRACTED ORTHOTIC INSOLE PARAMETERS */}
-      <div className="glass-card rounded-3xl p-6 space-y-4 border border-white/15">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3.5">
-          <div className="flex items-center space-x-2.5">
-            <Footprints className="w-5 h-5 text-[#22C55E]" aria-hidden="true" />
-            <div>
-              <h2 className="text-base font-bold text-[#F8FAFC] font-mono uppercase tracking-wider">
-                Thông Số Bàn Chân & Cấu Hình Lót Giày Đã Trích Xuất
-              </h2>
-              <p className="text-xs text-[#94A3B8]">
-                Tính toán tự động từ dữ liệu cảm biến {mySensor?.sensorCode || 'SN-INS-2026-8801'}
-              </p>
-            </div>
-          </div>
-
-          <span className="text-xs font-mono px-3 py-1 rounded-lg bg-[#0F172A] text-[#38BDF8] border border-[#38BDF8]/30">
-            CAD / 3D ORTHOTIC SPEC READY
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-          <div className="p-4 rounded-2xl bg-[#0F172A]/90 border border-[#22C55E]/35 bento-animate">
-            <span className="font-mono text-[11px] uppercase text-[#22C55E] font-bold block mb-1">
-              01 // CHỈ SỐ VÒM (ARCH INDEX)
-            </span>
-            <span className="text-2xl font-bold text-[#F8FAFC] font-mono tabular-nums">
-              {currentResult.archIndex}
-            </span>
-            <span className="block text-xs font-semibold text-[#22C55E] mt-1">
-              {currentResult.archType}
-            </span>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-[#0F172A]/90 border border-white/10 bento-animate">
-            <span className="font-mono text-[11px] uppercase text-[#38BDF8] font-bold block mb-1">
-              02 // ĐỘ CAO VÒM LÓT (SUPPORT)
-            </span>
-            <span className="text-2xl font-bold text-[#38BDF8] font-mono tabular-nums">
-              {currentResult.archSupportMm} mm
-            </span>
-            <p className="text-[11px] text-[#94A3B8] mt-1">
-              Nâng đỡ vòm trong (P4) & cân bằng trục cổ chân
-            </p>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-[#0F172A]/90 border border-white/10 bento-animate">
-            <span className="font-mono text-[11px] uppercase text-[#94A3B8] font-bold block mb-1">
-              03 // ĐỘ CỨNG VẬT LIỆU IN 3D
-            </span>
-            <span className="text-xl font-bold text-[#F8FAFC] font-mono tabular-nums">
-              {currentResult.tpuHardness}
-            </span>
-            <p className="text-[11px] text-[#94A3B8] mt-1">
-              Tối ưu theo tải trọng cơ thể {profile.weightKg} kg
-            </p>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-[#0F172A]/90 border border-white/10 bento-animate">
-            <span className="font-mono text-[11px] uppercase text-[#94A3B8] font-bold block mb-1">
-              04 // ĐỆM GIẢM CHẤN GÓT (HEEL)
-            </span>
-            <span className="text-xl font-bold text-[#F8FAFC] font-mono tabular-nums">
-              {currentResult.heelCup}
-            </span>
-            <p className="text-[11px] text-[#94A3B8] mt-1">
-              Áp lực đỉnh gót P0: {currentResult.peakKpa} kPa ({currentResult.steps} bước)
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* BENTO ROW 4: CONSUMED ONE-TIME CODES LEDGER */}
-      <div className="glass-card rounded-3xl overflow-hidden border border-white/15">
-        <div className="px-6 py-4 bg-[#0F172A]/60 border-b border-white/10 flex items-center justify-between flex-wrap gap-2">
+      {/* BENTO ROW 3: CUSTOMER SCAN HISTORY */}
+      <div className="glass-card rounded-3xl overflow-hidden">
+        <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center space-x-2">
-            <ShieldCheck className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
-            <h3 className="text-sm font-bold text-[#F8FAFC] font-mono uppercase tracking-wider">
-              Lịch Sử Các Mã Lượt Đo Đã Sử Dụng ({consumedTickets.length} Lượt)
+            <History className="w-4 h-4 text-teal-600" aria-hidden="true" />
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Lịch Sử Các Phiên Quét Của Bạn ({consumedScans.length} Phiên)
             </h3>
           </div>
-          <span className="text-xs text-[#94A3B8] font-mono">
-            READ-ONLY ARCHIVE • 1 CODE = 1 MEASUREMENT
+          <span className="text-xs text-slate-500">
+            Lưu trữ &amp; xem lại hoàn toàn miễn phí
           </span>
         </div>
 
-        <div className="divide-y divide-white/10 text-xs">
-          {consumedTickets.map((t) => {
-            const isSelected = activeResultTicket?.id === t.id;
-            return (
-              <div
-                key={t.id}
-                className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition ${
-                  isSelected ? 'bg-[#22C55E]/10' : 'hover:bg-[#272F42]/50'
-                }`}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center flex-wrap gap-2">
-                    <span className="font-mono font-bold text-[#F8FAFC] text-sm">
-                      {t.code}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-[#0F172A] text-[#38BDF8] border border-[#38BDF8]/30 font-mono text-[11px] font-bold">
-                      {t.sensorCode}
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#272F42] text-[#94A3B8] border border-white/10 font-mono text-[11px]">
-                      CONSUMED (1/1)
-                    </span>
-                  </div>
-                  <div className="font-semibold text-[#F8FAFC]">
-                    {t.resultSummary?.archType} • Độ cao vòm:{' '}
-                    <span className="text-[#22C55E] font-mono font-bold">
-                      {t.resultSummary?.archSupportMm}mm
-                    </span>{' '}
-                    • <span className="font-mono text-[#38BDF8]">{t.resultSummary?.tpuHardness}</span>
-                  </div>
-                  <div className="text-[11px] text-[#94A3B8] font-mono">
-                    Phiên đo: {t.sessionId} • Thời điểm khóa mã:{' '}
-                    {t.consumedAt ? new Date(t.consumedAt).toLocaleString('vi-VN') : '--'}
-                  </div>
-                </div>
+        <div className="divide-y divide-slate-200/70 text-xs">
+          {consumedScans.length === 0 ? (
+            <div className="p-8 text-center text-slate-500">
+              Chưa có phiên đo nào được ghi nhận. Hãy vào <strong>Quét cảm biến</strong> để thực hiện lần đo đầu tiên!
+            </div>
+          ) : (
+            consumedScans.map((t, index) => {
+              const isSelected = activeResultTicket?.id === t.id;
+              const scanNumber = consumedScans.length - index;
+              const devShort = getSensorShortCode(t.sensorCode);
 
-                <div className="flex items-center space-x-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveResultTicket(t)}
-                    className="px-3.5 py-2 rounded-xl border border-white/15 bg-[#0F172A] hover:bg-[#272F42] text-[#F8FAFC] font-mono font-bold text-xs transition cursor-pointer min-h-[38px]"
-                  >
-                    Nạp Thông Số
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenHeatmapForTicket(t)}
-                    className="px-3.5 py-2 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0F172A] font-mono font-bold text-xs transition cursor-pointer min-h-[38px]"
-                  >
-                    Bản Đồ 2D
-                  </button>
+              return (
+                <div
+                  key={t.id}
+                  className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition ${
+                    isSelected ? 'bg-teal-50/50' : 'hover:bg-slate-50/80'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center flex-wrap gap-2">
+                      <span className="font-extrabold text-slate-900 text-sm">
+                        Phiên đo #{scanNumber}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-mono text-[11px] font-bold">
+                        Thiết bị #{devShort}
+                      </span>
+                      {t.resultSummary?.symmetryPct != null && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[11px] font-bold">
+                          Đối xứng {t.resultSummary.symmetryPct}%
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-500">
+                        {t.consumedAt ? new Date(t.consumedAt).toLocaleString('vi-VN') : ''}
+                      </span>
+                    </div>
+                    <div className="font-semibold text-slate-800">
+                      {t.resultSummary?.archType} • Nâng vòm:{' '}
+                      <span className="text-teal-700 font-mono font-bold">
+                        {t.resultSummary?.archSupportMm}mm
+                      </span>{' '}
+                      • <span className="font-mono text-sky-800">{t.resultSummary?.tpuHardness}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveResultTicket(t)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs transition cursor-pointer min-h-[38px]"
+                    >
+                      Xem thông số
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenHeatmapForScan(t, `Phiên đo #${scanNumber}`)}
+                      className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs transition cursor-pointer min-h-[38px]"
+                    >
+                      Bản đồ 2D
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </div>
+
+      {/* BIOMETRIC PROFILE EDIT MODAL */}
+      {isEditProfileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-biometric-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingProfile) setIsEditProfileOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-3xl shadow-2xl border border-teal-100 max-w-md w-full overflow-hidden text-slate-900">
+            <div className="px-6 py-4 bg-teal-50/70 border-b border-teal-100 flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <Sliders className="w-5 h-5 text-teal-700" />
+                <h3 id="edit-biometric-title" className="text-base font-extrabold text-slate-900">
+                  Cập Nhật Hồ Sơ Cơ Sinh Học
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditProfileOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-white text-slate-500 cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBiometricProfile} className="p-6 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Cân nặng, chiều cao và cỡ giày giúp hệ thống chuẩn hóa áp lực FSR và tính độ cứng đệm lót giày chính xác cho cơ thể bạn.
+              </p>
+
+              {profileFormError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{profileFormError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Cân nặng (kg)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="20"
+                    max="220"
+                    value={editWeightKg}
+                    onChange={(e) => setEditWeightKg(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:border-teal-600"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Chiều cao (cm)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="90"
+                    max="230"
+                    value={editHeightCm}
+                    onChange={(e) => setEditHeightCm(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:border-teal-600"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Cỡ giày (EU)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="28"
+                    max="50"
+                    value={editShoeSizeEu}
+                    onChange={(e) => setEditShoeSizeEu(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:border-teal-600"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Ghi chú triệu chứng / vùng đau (không bắt buộc)
+                </label>
+                <textarea
+                  rows={2}
+                  value={editMedicalNotes}
+                  onChange={(e) => setEditMedicalNotes(e.target.value)}
+                  placeholder="Ví dụ: Đau gót chân phải khi chạy bộ, mỏi vòm khi đứng lâu..."
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-teal-600 resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditProfileOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingProfile ? 'Đang lưu...' : 'Lưu Hồ Sơ'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MANUAL SERIAL ACTIVATION MODAL */}
+      {isActivateModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="activate-serial-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isActivating) setIsActivateModalOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-3xl shadow-2xl border border-teal-100 max-w-md w-full overflow-hidden text-slate-900">
+            <div className="px-6 py-4 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <KeyRound className="w-5 h-5 text-emerald-700" />
+                <h3 id="activate-serial-title" className="text-base font-extrabold text-slate-900">
+                  Kích Hoạt Thiết Bị Bằng Mã Serial
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsActivateModalOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-white text-slate-500 cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleActivateSerial} className="p-6 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Đã nhận hộp thiết bị cảm biến SoleSense? Nhập mã Serial in trên thân cảm biến hoặc tem hộp (ví dụ: <code className="font-mono font-bold text-teal-800">8809</code> hoặc <code className="font-mono font-bold text-teal-800">SN-INS-2026-8809</code>) để liên kết ngay vào tài khoản.
+              </p>
+
+              {activateError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{activateError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Mã Serial thiết bị</label>
+                <input
+                  type="text"
+                  value={serialInput}
+                  onChange={(e) => setSerialInput(e.target.value)}
+                  placeholder="SN-INS-2026-8809 hoặc 8809"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm uppercase focus:outline-none focus:border-emerald-600"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Cỡ màng cảm biến</label>
+                  <select
+                    value={serialSize}
+                    onChange={(e) => setSerialSize(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold focus:outline-none focus:border-emerald-600 bg-white"
+                  >
+                    <option value="S">Size S (EU 36–38)</option>
+                    <option value="M">Size M (EU 39–42)</option>
+                    <option value="L">Size L (EU 43–45)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tên gợi nhớ</label>
+                  <input
+                    type="text"
+                    value={serialLabel}
+                    onChange={(e) => setSerialLabel(e.target.value)}
+                    placeholder="Vd: Giày chạy bộ"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsActivateModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isActivating}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isActivating ? 'Đang kích hoạt...' : 'Kích Hoạt Thiết Bị'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Interactive 2D Foot Pressure Heatmap Modal */}
       <FootPressureHeatmap

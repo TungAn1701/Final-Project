@@ -14,11 +14,12 @@ export const authApi = {
     return response.data;
   },
 
-  // Customer Account Activation / Sign-up: POST /api/v1/auth/register-patient
-  registerPatient: async (identifier, username, password) => {
-    const response = await axiosClient.post('/auth/register-patient', {
-      identifier,
+  // Standard Customer Self-Registration: POST /api/v1/auth/register
+  register: async ({ fullName, username, contact, password }) => {
+    const response = await axiosClient.post('/auth/register', {
+      fullName,
       username,
+      contact,
       password,
     });
     return response.data;
