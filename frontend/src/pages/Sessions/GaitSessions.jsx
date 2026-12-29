@@ -1,59 +1,33 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { sessionApi } from '../../api/sessionApi';
+import { scanHistory, toScanRecord } from '../../api/scanHistory';
 import { paymentApi } from '../../api/paymentApi';
-import {
-  verificationStore,
-  getSensorShortCode,
-} from '../../api/verificationStore';
+import { customerApi } from '../../api/customerApi';
+import { SimulatedBadge } from '../../components/CustomerPortal/ScanHistoryList';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import {
   Search,
-  ExternalLink,
   X,
   KeyRound,
   Cpu,
   Plus,
   Activity,
-  Scale,
   AlertCircle,
 } from 'lucide-react';
 
-const FALLBACK_SESSIONS = [
-  {
-    id: 'SESS-2026-001',
-    customerName: 'Lê Hoàng Nam',
-    customerId: 'CUST-8801',
-    deviceMac: 'E4:65:B8:1A:2B:3C',
-    activityType: 'walking',
-    stepCount: 42,
-    status: 'COMPLETED',
-    notes: 'Quét chân phải (1-3-1-1) trên cảm biến #8801 (SN-INS-2026-8801)',
-    time: '26/10/2026 09:15',
-  },
-  {
-    id: 'SESS-2026-002',
-    customerName: 'Lê Hoàng Nam',
-    customerId: 'CUST-8801',
-    deviceMac: 'E4:65:B8:1A:9F:05',
-    activityType: 'walking',
-    stepCount: 65,
-    status: 'COMPLETED',
-    notes: 'Quét chân phải (1-3-1-1) trên cảm biến #8905 • Đã xuất thông số lót vòm 18mm',
-    time: '28/10/2026 14:30',
-  },
-];
-
 export const GaitSessions = () => {
   const navigate = useNavigate();
-  const [sensors, setSensors] = useState(() => verificationStore.getSensors());
-  const [tickets, setTickets] = useState(() => verificationStore.getTickets());
-  const [sessions, setSessions] = useState([]);
+  // null = could not be loaded from the server
+  const [devices, setDevices] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  // Scans stored on the server; null = could not be loaded
+  const [scans, setScans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
   // Admin manual device activation / assignment form
-  const [targetCustomerId, setTargetCustomerId] = useState('CUST-8801');
+  const [targetCustomerId, setTargetCustomerId] = useState('');
   const [newSerialCode, setNewSerialCode] = useState('');
   const [newDeviceSize, setNewDeviceSize] = useState('M');
   const [assignFeedback, setAssignFeedback] = useState(null);
@@ -62,49 +36,31 @@ export const GaitSessions = () => {
   const [activeFootsteps, setActiveFootsteps] = useState([]);
   const [isHeatmapOpen, setIsHeatmapOpen] = useState(false);
 
-  const refreshStore = useCallback(() => {
-    setSensors(verificationStore.getSensors());
-    setTickets(verificationStore.getTickets());
+  const loadDevices = useCallback(async () => {
+    try {
+      setDevices(await paymentApi.getIssuedDevices());
+    } catch {
+      setDevices(null);
+    }
+  }, []);
+
+  const loadCustomers = useCallback(async () => {
+    try {
+      const data = await customerApi.getCustomers();
+      setCustomers(data);
+      setTargetCustomerId((current) => current || data[0]?.id || '');
+    } catch {
+      setAssignFeedback({ type: 'error', message: 'Không tải được danh sách khách hàng từ máy chủ.' });
+    }
   }, []);
 
   const fetchSessions = useCallback(async () => {
     setLoading(true);
     try {
       const data = await sessionApi.getAllSessions();
-      if (Array.isArray(data) && data.length > 0) {
-        const mapped = data.map((item) => ({
-          ...item,
-          customerName: item.customerId ? `Khách hàng (${item.customerId})` : 'Khách hàng',
-          time: item.createdAt ? new Date(item.createdAt).toLocaleString('vi-VN') : '--:--',
-        }));
-        setSessions(mapped);
-
-        // Online-first: merge PostgreSQL ML-analyzed sessions into the main scan results table
-        const dbTickets = await Promise.all(
-          data.slice(0, 15).map(async (sess) => {
-            let steps = [];
-            try {
-              steps = await sessionApi.getFootsteps(sess.id);
-            } catch {
-              steps = [];
-            }
-            return verificationStore.mapBackendSessionToTicket(sess, steps);
-          })
-        );
-        const validDb = dbTickets.filter(Boolean);
-        if (validDb.length > 0) {
-          const localTickets = verificationStore.getTickets();
-          const dbIds = new Set(validDb.map((t) => t.sessionId));
-          setTickets([
-            ...validDb,
-            ...localTickets.filter((t) => !t.sessionId || !dbIds.has(t.sessionId)),
-          ]);
-        }
-      } else {
-        setSessions(FALLBACK_SESSIONS);
-      }
+      setScans(data.map((session) => toScanRecord(session)));
     } catch {
-      setSessions(FALLBACK_SESSIONS);
+      setScans(null);
     } finally {
       setLoading(false);
     }
@@ -112,13 +68,9 @@ export const GaitSessions = () => {
 
   useEffect(() => {
     fetchSessions();
-  }, [fetchSessions]);
-
-  const uniqueCustomers = Array.from(
-    new Map(
-      sensors.map((s) => [s.customerId, { id: s.customerId, name: s.customerName }])
-    ).values()
-  );
+    loadDevices();
+    loadCustomers();
+  }, [fetchSessions, loadDevices, loadCustomers]);
 
   const handleActivateForCustomer = async (e) => {
     e.preventDefault();
@@ -132,119 +84,49 @@ export const GaitSessions = () => {
       return;
     }
 
-    const matchedCustomer = uniqueCustomers.find((c) => c.id === targetCustomerId);
-    let backendDevice = null;
     try {
-      const res = await paymentApi.activateDeviceBySerial(targetCustomerId, {
+      const { device, alreadyLinked } = await paymentApi.activateDeviceBySerial(targetCustomerId, {
         sensorCode: newSerialCode.trim(),
         deviceSize: newDeviceSize,
       });
-      backendDevice = res?.device || null;
+      const customerName = customers.find((c) => c.id === targetCustomerId)?.fullName || targetCustomerId;
+      setNewSerialCode('');
+      setAssignFeedback({
+        type: 'success',
+        message: alreadyLinked
+          ? `Thiết bị ${device.sensorCode} đã có sẵn trong tài khoản ${customerName}.`
+          : `Đã gán thiết bị ${device.sensorCode} vào tài khoản ${customerName}.`,
+      });
+      loadDevices();
     } catch (err) {
-      const status = err?.response?.status;
-      if (status === 400 || status === 409 || status === 403) {
-        setAssignFeedback({
-          type: 'error',
-          message: err?.response?.data?.message || 'Không thể gán mã thiết bị này.',
-        });
-        return;
-      }
-      // Offline preview fallback
+      setAssignFeedback({
+        type: 'error',
+        message: err?.response?.data?.message || 'Máy chủ chưa gán được thiết bị. Vui lòng thử lại sau.',
+      });
     }
+  };
 
-    const localRes = verificationStore.activateDeviceBySerial({
-      customerId: targetCustomerId,
-      customerName: matchedCustomer?.name || targetCustomerId,
-      rawSerial: backendDevice?.sensorCode || newSerialCode.trim(),
-      deviceSize: backendDevice?.deviceSize || newDeviceSize,
-    });
-
-    if (!localRes.ok) {
-      setAssignFeedback({ type: 'error', message: localRes.message });
+  const handleOpenHeatmap = async (scan) => {
+    let record = scan;
+    try {
+      record = await scanHistory.withFootsteps(scan);
+    } catch {
+      setAssignFeedback({ type: 'error', message: 'Không tải được dữ liệu của lần đo này. Vui lòng thử lại.' });
       return;
     }
-
-    setNewSerialCode('');
-    refreshStore();
-    setAssignFeedback({
-      type: 'success',
-      message: `${localRes.message} Đã gán vào tài khoản ${matchedCustomer?.name || targetCustomerId} (quét không giới hạn).`,
-    });
-  };
-
-  const handleOpenHeatmap = async (sess) => {
-    setActiveHeatmapSession(sess);
-    try {
-      const steps = await sessionApi.getFootsteps(sess.id);
-      setActiveFootsteps(Array.isArray(steps) && steps.length > 0 ? steps : []);
-    } catch {
-      setActiveFootsteps([]);
-    }
+    setActiveHeatmapSession({ ...record.session, title: `${record.id} • ${record.deviceName}` });
+    setActiveFootsteps(record.footsteps);
     setIsHeatmapOpen(true);
   };
 
-  const handleOpenScanResult = (record) => {
-    const summary = record.resultSummary;
-    const rightP = summary?.rightPressures || summary?.pressures;
-    const leftP = summary?.leftPressures;
-    const shortId = getSensorShortCode(record.sensorCode);
-    setActiveHeatmapSession({
-      id: `${record.sessionId || 'Phiên đo 1-3-1-1'} • Thiết bị #${shortId}`,
-      symmetryPct: summary?.symmetryPct ?? null,
-      archClass: summary?.archClass ?? null,
-      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-      probHighArch: summary?.probHighArch ?? null,
-      probNormalArch: summary?.probNormalArch ?? null,
-      probFlatFoot: summary?.probFlatFoot ?? null,
-      flatFootScreening: summary?.flatFootScreening ?? null,
-      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-    });
-    const steps = [];
-    if (rightP) {
-      steps.push({
-        durationMs: 640,
-        footSide: 'right',
-        peakPressureP0: rightP.p0,
-        peakPressureP1: rightP.p1,
-        peakPressureP2: rightP.p2,
-        peakPressureP3: rightP.p3,
-        peakPressureP4: rightP.p4,
-        peakPressureP5: rightP.p5,
-        archClass: summary?.archClass ?? null,
-        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-        probHighArch: summary?.probHighArch ?? null,
-        probNormalArch: summary?.probNormalArch ?? null,
-        probFlatFoot: summary?.probFlatFoot ?? null,
-        flatFootScreening: summary?.flatFootScreening ?? null,
-        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-      });
-    }
-    if (leftP) {
-      steps.push({
-        durationMs: 635,
-        footSide: 'left',
-        peakPressureP0: leftP.p0,
-        peakPressureP1: leftP.p1,
-        peakPressureP2: leftP.p2,
-        peakPressureP3: leftP.p3,
-        peakPressureP4: leftP.p4,
-        peakPressureP5: leftP.p5,
-      });
-    }
-    setActiveFootsteps(steps);
-    setIsHeatmapOpen(true);
-  };
-
-  const completedScans = tickets.filter((t) => t.status === 'CONSUMED');
-  const filteredScans = completedScans.filter((t) => {
-    const kw = search.toLowerCase();
-    return (
-      !kw ||
-      (t.sensorCode || '').toLowerCase().includes(kw) ||
-      (t.customerName || '').toLowerCase().includes(kw) ||
-      (t.customerId || '').toLowerCase().includes(kw)
+  const customerNames = new Map(customers.map((c) => [c.id, c.fullName]));
+  const filteredScans = (scans || [])
+    .map((s) => ({ ...s, customerName: customerNames.get(s.customerId) || s.customerId }))
+    .filter((s) =>
+      [s.id, s.deviceName, s.customerName, s.customerId].some((text) =>
+        (text || '').toLowerCase().includes(search.trim().toLowerCase())
+      )
     );
-  });
 
   return (
     <div className="space-y-5">
@@ -256,7 +138,7 @@ export const GaitSessions = () => {
               Giám Sát Phiên Đo &amp; Quản Lý Thiết Bị Cảm Biến
             </h1>
             <span className="text-xs font-mono font-bold px-2.5 py-0.5 bg-teal-50 text-teal-800 border border-teal-200 rounded-full tabular-nums">
-              {completedScans.length} Phiên đo • {sensors.length} Thiết bị
+              {scans ? scans.length : '--'} Phiên đo • {devices ? devices.length : '--'} Thiết bị
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -271,7 +153,7 @@ export const GaitSessions = () => {
           <div>
             <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-teal-700">
               <KeyRound className="w-4 h-4 text-teal-600" aria-hidden="true" />
-              <span>Kích Hoạt / Cấp Mã Thiết Bị Cảm Biến (Đo Không Giới Hạn)</span>
+              <span>Kích Hoạt / Cấp Mã Thiết Bị Cảm Biến</span>
             </div>
             <h2 className="text-base font-extrabold text-slate-900 mt-0.5">
               Gán Thiết Bị Mới Vào Tài Khoản Khách Hàng
@@ -290,9 +172,9 @@ export const GaitSessions = () => {
               onChange={(e) => setTargetCustomerId(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs sm:text-sm font-semibold focus:outline-none focus:border-teal-600"
             >
-              {uniqueCustomers.map((c) => (
+              {customers.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.id})
+                  {c.fullName} ({c.id})
                 </option>
               ))}
             </select>
@@ -363,23 +245,14 @@ export const GaitSessions = () => {
       </div>
 
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="glass-card bento-animate p-5 rounded-2xl">
           <span className="text-xs font-bold text-slate-500 block">
             Thiết Bị Đang Hoạt Động
           </span>
           <span className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1 block">
-            {sensors.length}{' '}
+            {devices ? devices.length : '--'}{' '}
             <span className="text-xs font-sans font-semibold text-teal-700">thiết bị</span>
-          </span>
-        </div>
-
-        <div className="glass-card bento-animate p-5 rounded-2xl">
-          <span className="text-xs font-bold text-slate-500 block">
-            Chế Độ Sử Dụng Phần Cứng
-          </span>
-          <span className="text-xl font-extrabold text-emerald-700 mt-1 block">
-            Quét không giới hạn
           </span>
         </div>
 
@@ -388,7 +261,7 @@ export const GaitSessions = () => {
             Tổng Phiên Đo Đã Lưu
           </span>
           <span className="text-2xl font-extrabold text-sky-700 font-mono tabular-nums mt-1 block">
-            {completedScans.length}{' '}
+            {scans ? scans.length : '--'}{' '}
             <span className="text-xs font-sans font-semibold text-slate-500">phiên</span>
           </span>
         </div>
@@ -422,7 +295,7 @@ export const GaitSessions = () => {
         </div>
 
         <span className="text-slate-500">
-          Hiển thị {filteredScans.length} phiên quét đã phân tích
+          Hiển thị {filteredScans.length} phiên đo
         </span>
       </div>
 
@@ -435,6 +308,14 @@ export const GaitSessions = () => {
               Lịch Sử Kết Quả Quét &amp; Phân Tích Vòm Bàn Chân
             </h3>
           </div>
+          <button
+            type="button"
+            onClick={fetchSessions}
+            disabled={loading}
+            className="px-3.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            {loading ? 'Đang tải...' : 'Làm Mới'}
+          </button>
         </div>
 
         <div className="overflow-x-auto">
@@ -452,7 +333,7 @@ export const GaitSessions = () => {
               {filteredScans.length === 0 ? (
                 <tr>
                   <td colSpan="5" className="py-10 text-center text-slate-500">
-                    Không tìm thấy phiên đo phù hợp.
+                    {scans ? 'Không tìm thấy phiên đo phù hợp.' : 'Không tải được phiên đo từ máy chủ.'}
                   </td>
                 </tr>
               ) : (
@@ -474,40 +355,32 @@ export const GaitSessions = () => {
                     <td className="py-4 px-4">
                       <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-mono text-xs font-bold">
                         <Cpu className="w-3 h-3 text-teal-600" aria-hidden="true" />
-                        <span>Thiết bị #{getSensorShortCode(t.sensorCode)}</span>
+                        <span>{t.deviceName}</span>
                       </span>
                     </td>
 
                     <td className="py-4 px-4 font-mono text-slate-600">
-                      {t.consumedAt ? new Date(t.consumedAt).toLocaleString('vi-VN') : '--'}
+                      <span className="block">
+                        {t.measuredAt ? new Date(t.measuredAt).toLocaleString('vi-VN') : '--'}
+                      </span>
+                      <span className="font-bold text-teal-700 mr-2">{t.resultSummary.steps} bước</span>
+                      {t.simulated && <SimulatedBadge />}
                     </td>
 
                     <td className="py-4 px-4">
-                      {t.resultSummary ? (
-                        <div>
-                          <div className="flex items-center flex-wrap gap-1.5">
-                            <span className="font-bold text-slate-900">{t.resultSummary.archType}</span>
-                            {t.resultSummary.symmetryPct != null && (
-                              <span className="inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-bold">
-                                <Scale className="w-2.5 h-2.5" />
-                                <span>{t.resultSummary.symmetryPct}%</span>
-                              </span>
-                            )}
-                          </div>
-                          <span className="block text-[11px] font-mono text-teal-700 mt-0.5">
-                            AI: {t.resultSummary.archIndex} • Vòm {t.resultSummary.archSupportMm}mm •{' '}
-                            {t.resultSummary.tpuHardness}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 italic">Đang xử lý</span>
+                      <span className="font-bold text-slate-900">{t.resultSummary.archType}</span>
+                      {t.resultSummary.analyzed && (
+                        <span className="block text-[11px] font-mono text-teal-700 mt-0.5">
+                          Chỉ số vòm: {t.resultSummary.archIndex} • Vòm {t.resultSummary.archSupportMm ?? '--'}mm •{' '}
+                          {t.resultSummary.tpuHardness}
+                        </span>
                       )}
                     </td>
 
                     <td className="py-4 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => handleOpenScanResult(t)}
+                        onClick={() => handleOpenHeatmap(t)}
                         className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-xs transition cursor-pointer inline-flex items-center min-h-[36px]"
                       >
                         Xem Bản Đồ 2D
@@ -516,70 +389,6 @@ export const GaitSessions = () => {
                   </tr>
                 ))
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* SESSIONS TELEMETRY LOG TABLE */}
-      <div className="glass-card rounded-3xl overflow-hidden">
-        <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
-              Nhật Ký Phiên Đo Cảm Biến (Backend DB)
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={fetchSessions}
-            disabled={loading}
-            className="px-3.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            {loading ? 'Đang tải...' : 'Làm Mới'}
-          </button>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
-                <th scope="col" className="py-3.5 px-4">Mã Phiên</th>
-                <th scope="col" className="py-3.5 px-4">Khách Hàng</th>
-                <th scope="col" className="py-3.5 px-4">Số Bước Đo</th>
-                <th scope="col" className="py-3.5 px-4">Thời Gian</th>
-                <th scope="col" className="py-3.5 px-4 text-right">Thao Tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/70">
-              {sessions.map((s) => (
-                <tr key={s.id} className="hover:bg-teal-50/40 transition">
-                  <td className="py-4 px-4 font-mono font-bold text-slate-900">{s.id}</td>
-                  <td className="py-4 px-4 font-bold text-slate-900">{s.customerName}</td>
-                  <td className="py-4 px-4 font-mono font-bold text-teal-700">
-                    {s.stepCount || 0} bước
-                  </td>
-                  <td className="py-4 px-4 font-mono text-slate-600">{s.time}</td>
-                  <td className="py-4 px-4 text-right space-x-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenHeatmap(s)}
-                      className="px-3.5 py-1.5 text-white bg-teal-600 hover:bg-teal-700 rounded-xl font-bold text-xs transition cursor-pointer min-h-[36px]"
-                    >
-                      Bản Đồ 2D
-                    </button>
-                    {s.customerId && (
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/patients/${s.customerId}`)}
-                        aria-label={`Xem hồ sơ ${s.customerName}`}
-                        className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 bg-white border border-slate-200 rounded-xl inline-flex items-center justify-center cursor-pointer min-h-[36px] min-w-[36px]"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
             </tbody>
           </table>
         </div>

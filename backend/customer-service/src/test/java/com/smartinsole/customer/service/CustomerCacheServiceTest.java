@@ -1,7 +1,6 @@
 package com.smartinsole.customer.service;
 
 import com.smartinsole.common.dto.CustomerDto;
-import com.smartinsole.common.dto.FootstepRawDataDto;
 import com.smartinsole.common.dto.GaitSessionDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,8 +29,6 @@ class CustomerCacheServiceTest {
     @Mock
     private ValueOperations<String, String> valueOps;
 
-    @Mock
-    private ListOperations<String, String> listOps;
 
     private CustomerCacheService cacheService;
 
@@ -90,18 +87,5 @@ class CustomerCacheServiceTest {
 
         cacheService.evictSession("sess-redis-1");
         verify(redisTemplate, times(1)).delete("insole:cache:session:sess-redis-1");
-    }
-
-    @Test
-    @DisplayName("Poll queued footstep from Redis list queue")
-    void testPollQueuedFootstep() {
-        when(redisTemplate.opsForList()).thenReturn(listOps);
-        when(listOps.rightPop("insole:queue:footsteps"))
-                .thenReturn("{\"sessionId\":\"sess-99\",\"stepId\":4,\"footSide\":\"right\",\"durationMs\":610.0}");
-
-        Optional<FootstepRawDataDto> step = cacheService.pollQueuedFootstep();
-        assertTrue(step.isPresent());
-        assertEquals("sess-99", step.get().getSessionId());
-        assertEquals(4, step.get().getStepId());
     }
 }

@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartinsole.common.dto.CustomerDto;
-import com.smartinsole.common.dto.FootstepRawDataDto;
 import com.smartinsole.common.dto.GaitSessionDto;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,7 +19,6 @@ public class CustomerCacheService {
 
     public static final String CUSTOMER_CACHE_PREFIX = "insole:cache:customer:";
     public static final String SESSION_CACHE_PREFIX = "insole:cache:session:";
-    public static final String FOOTSTEP_QUEUE_KEY = "insole:queue:footsteps";
     public static final String TOKEN_BLACKLIST_PREFIX = "auth:blacklist:";
 
     public static final Duration CUSTOMER_TTL = Duration.ofMinutes(30);
@@ -111,21 +109,6 @@ public class CustomerCacheService {
         } catch (Exception e) {
             log.debug("Redis session cache evict skipped for {}: {}", id, e.getMessage());
         }
-    }
-
-    public Optional<FootstepRawDataDto> pollQueuedFootstep() {
-        if (redisTemplate == null) {
-            return Optional.empty();
-        }
-        try {
-            String json = redisTemplate.opsForList().rightPop(FOOTSTEP_QUEUE_KEY);
-            if (json != null && !json.isBlank()) {
-                return Optional.of(objectMapper.readValue(json, FootstepRawDataDto.class));
-            }
-        } catch (Exception e) {
-            log.debug("Redis footstep queue poll skipped: {}", e.getMessage());
-        }
-        return Optional.empty();
     }
 
     public boolean isTokenBlacklisted(String token) {

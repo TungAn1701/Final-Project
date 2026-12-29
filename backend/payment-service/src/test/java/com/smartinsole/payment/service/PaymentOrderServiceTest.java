@@ -5,6 +5,7 @@ import com.smartinsole.payment.entity.OrderEntity;
 import com.smartinsole.payment.entity.PaymentTransactionEntity;
 import com.smartinsole.payment.entity.ScanCreditLedgerEntity;
 import com.smartinsole.payment.repository.CustomerDeviceRepository;
+import com.smartinsole.payment.repository.ManufacturedDeviceRepository;
 import com.smartinsole.payment.repository.OrderRepository;
 import com.smartinsole.payment.repository.PaymentTransactionRepository;
 import com.smartinsole.payment.repository.ScanCreditLedgerRepository;
@@ -39,6 +40,9 @@ class PaymentOrderServiceTest {
     @Mock
     private ScanCreditLedgerRepository ledgerRepository;
 
+    @Mock
+    private ManufacturedDeviceRepository manufacturedRepository;
+
     private MoMoSignatureService momoSignatureService;
     private PaymentOrderService service;
 
@@ -46,7 +50,7 @@ class PaymentOrderServiceTest {
     void setUp() {
         momoSignatureService = new MoMoSignatureService("MOMOSOLESENSE2026", "F8BBA842ECF85", "K951B6PE1waDMi640xX08PD3vg6EkVlz");
         service = new PaymentOrderService(
-                orderRepository, txRepository, deviceRepository, ledgerRepository, momoSignatureService
+                orderRepository, txRepository, deviceRepository, ledgerRepository, manufacturedRepository, momoSignatureService
         );
     }
 
@@ -193,6 +197,11 @@ class PaymentOrderServiceTest {
         when(deviceRepository.findBySensorCode("SN-INS-2026-9012")).thenReturn(Optional.empty());
         when(deviceRepository.save(any(CustomerDeviceEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
+        // Never manufactured -> rejected
+        assertThrows(IllegalArgumentException.class,
+                () -> service.activateDeviceBySerial("CUST-8801", "9012", "L", null));
+
+        when(manufacturedRepository.existsById("SN-INS-2026-9012")).thenReturn(true);
         var created = service.activateDeviceBySerial("CUST-8801", "9012", "L", null);
         assertEquals(true, created.get("activated"));
         assertEquals(false, created.get("alreadyLinked"));
@@ -220,7 +229,7 @@ class PaymentOrderServiceTest {
         when(redis.opsForValue()).thenReturn(valueOps);
 
         PaymentOrderService lockedService = new PaymentOrderService(
-                orderRepository, txRepository, deviceRepository, ledgerRepository, momoSignatureService, redis
+                orderRepository, txRepository, deviceRepository, ledgerRepository, manufacturedRepository, momoSignatureService, redis
         );
 
         // Lock acquired -> consumes credit and executes atomic Lua unlock
@@ -238,5 +247,74 @@ class PaymentOrderServiceTest {
         assertThrows(IllegalStateException.class,
                 () -> lockedService.consumeScanCredit("CUST-BUSY", "SN-INS-2026-8801", "SESS-LOCK-2"));
         verify(ledgerRepository, never()).sumCreditsByCustomerId("CUST-BUSY");
+    }
+
+    private static OrderEntity pendingOrder(String gateway) {
+        return OrderEntity.builder()
+                .id("ord-9").orderCode("TB999999").customerId("CUST-8801").orderType("DEVICE")
+                .deviceSize("M").quantity(2).amountVnd(3_780_000L).gateway(gateway).status("PENDING")
+                .build();
+    }
+
+    private static StripeCheckoutClient.Session session(String id, String status, String payment, long amount) {
+        return new StripeCheckoutClient.Session(
+                id, "https://checkout.stripe.com/x", status, payment, "TB999999", amount, "vnd", "pi_1");
+    }
+
+    private PaymentOrderService stripeService(StripeCheckoutClient stripe) {
+        return new PaymentOrderService(orderRepository, txRepository, deviceRepository, ledgerRepository,
+                manufacturedRepository, momoSignatureService, null, stripe);
+    }
+
+    @Test
+    @DisplayName("Stripe order is settled only after Stripe says paid, and devices are issued once")
+    void testStripeCheckoutAndVerify() {
+        OrderEntity order = pendingOrder("MOMO");
+        PaymentTransactionEntity tx = PaymentTransactionEntity.builder().orderCode("TB999999").build();
+        StripeCheckoutClient stripe = mock(StripeCheckoutClient.class);
+        when(orderRepository.findByOrderCodeForUpdate("TB999999")).thenReturn(Optional.of(order));
+        when(txRepository.findByOrderCode("TB999999")).thenReturn(Optional.of(tx));
+        when(stripe.createSession(eq("TB999999"), eq(3_780_000L), anyString(), anyString()))
+                .thenReturn(session("cs_1", "open", "unpaid", 3_780_000L));
+        PaymentOrderService svc = stripeService(stripe);
+
+        assertThrows(SecurityException.class, () -> svc.startStripeCheckout("TB999999", "CUST-OTHER", false));
+        var started = svc.startStripeCheckout("TB999999", "CUST-8801", false);
+        assertEquals("https://checkout.stripe.com/x", started.getCheckoutUrl());
+        assertEquals("STRIPE", order.getGateway());
+        assertEquals("cs_1", tx.getGatewayTransId());
+
+        // Still unpaid: nothing is issued, and the open page is reused
+        when(stripe.retrieveSession("cs_1")).thenReturn(session("cs_1", "open", "unpaid", 3_780_000L));
+        assertFalse(svc.verifyStripePayment("TB999999", "CUST-8801", false).isPaid());
+        svc.startStripeCheckout("TB999999", "CUST-8801", false);
+        verify(stripe, times(1)).createSession(anyString(), anyLong(), anyString(), anyString());
+        verify(deviceRepository, never()).save(any());
+
+        when(stripe.retrieveSession("cs_1")).thenReturn(session("cs_1", "complete", "paid", 3_780_000L));
+        assertTrue(svc.verifyStripePayment("TB999999", "CUST-8801", false).isPaid());
+        assertEquals("pi_1", tx.getGatewayTransId());
+        svc.verifyStripePayment("TB999999", "CUST-8801", false);
+        verify(deviceRepository, times(2)).save(any(CustomerDeviceEntity.class));
+    }
+
+    @Test
+    @DisplayName("Stripe payment with a different amount never settles the order")
+    void testStripeAmountMismatch() {
+        OrderEntity order = pendingOrder("STRIPE");
+        StripeCheckoutClient stripe = mock(StripeCheckoutClient.class);
+        when(orderRepository.findByOrderCodeForUpdate("TB999999")).thenReturn(Optional.of(order));
+        when(stripe.parseWebhook("body", "sig")).thenReturn(session("cs_1", "complete", "paid", 1_000L));
+
+        assertThrows(SecurityException.class, () -> stripeService(stripe).handleStripeWebhook("body", "sig"));
+        assertEquals("PENDING", order.getStatus());
+        verify(deviceRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Stripe orders cannot be confirmed through the simulated payment endpoint")
+    void testSandboxConfirmRejectsStripeOrder() {
+        when(orderRepository.findByOrderCodeForUpdate("TB999999")).thenReturn(Optional.of(pendingOrder("STRIPE")));
+        assertThrows(IllegalStateException.class, () -> service.confirmSandboxPayment("TB999999", "CUST-8801", false));
     }
 }

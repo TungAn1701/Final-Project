@@ -3,20 +3,23 @@ package com.smartinsole.ingestion.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartinsole.common.dto.FSRSampleDto;
 import com.smartinsole.common.dto.FootstepRawDataDto;
+import com.smartinsole.common.queue.SessionStepQueue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.HashOperations;
-import org.springframework.data.redis.core.ListOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -164,15 +167,13 @@ class BufferManagerServiceTest {
     }
 
     @Test
-    @DisplayName("Redis integration: syncs buffer metadata, restores stepId, and pushes segmented step to Redis queue")
+    @DisplayName("Redis integration: syncs buffer metadata, restores stepId, and keeps step numbering after disconnect")
     @SuppressWarnings("unchecked")
     void testRedisBufferSyncAndFootstepQueue() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
-        ListOperations<String, String> listOps = mock(ListOperations.class);
 
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
-        when(redisTemplate.opsForList()).thenReturn(listOps);
         when(hashOps.get("insole:buffer:sess-redis:right:meta", "stepId")).thenReturn("4");
 
         BufferManagerService redisService = new BufferManagerService(restTemplate, redisTemplate, new ObjectMapper());
@@ -193,10 +194,50 @@ class BufferManagerServiceTest {
 
         assertTrue(stepOpt.isPresent());
         assertEquals(5, stepOpt.get().getStepId());
-        verify(listOps, times(1)).leftPush(eq("insole:queue:footsteps"), anyString());
-        verify(listOps, times(1)).trim("insole:queue:footsteps", 0, BufferManagerService.MAX_FOOTSTEP_QUEUE_SIZE - 1);
+        assertNotNull(stepOpt.get().getStepUid());
 
+        // Step numbering survives a disconnect
         redisService.clearBuffer("sess-redis", "right");
-        verify(redisTemplate, times(1)).delete("insole:buffer:sess-redis:right:meta");
+        verify(redisTemplate, never()).delete(anyString());
+    }
+
+    private Optional<FootstepRawDataDto> walkOneStep(BufferManagerService target, String sessionId) {
+        for (int i = 0; i < 15; i++) {
+            target.processSample(sessionId, "right", FSRSampleDto.builder().timestampMs(i * 20.0).p0(120.0).build());
+        }
+        target.processSample(sessionId, "right", FSRSampleDto.builder().timestampMs(300.0).p0(1.0).build());
+        return target.processSample(sessionId, "right", FSRSampleDto.builder().timestampMs(320.0).p0(1.0).build());
+    }
+
+    @Test
+    @DisplayName("A finished step waits in Redis with its raw samples and is not sent to customer-service")
+    @SuppressWarnings("unchecked")
+    void testStepIsHeldInRedis() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        when(redisTemplate.opsForHash()).thenReturn(mock(HashOperations.class));
+        BufferManagerService redisService = new BufferManagerService(restTemplate, redisTemplate, new ObjectMapper());
+
+        assertTrue(walkOneStep(redisService, "sess-held").isPresent());
+
+        verify(redisTemplate).execute(any(RedisScript.class),
+                eq(List.of(SessionStepQueue.stepsKey("sess-held"), SessionStepQueue.PENDING_KEY)),
+                eq("sess-held"), contains("\"samples\":[{"), anyString(), anyString());
+        verifyNoInteractions(restTemplate);
+    }
+
+    @Test
+    @DisplayName("When Redis is down the step goes straight to customer-service")
+    @SuppressWarnings("unchecked")
+    void testRedisDownFallsBackToDirectSave() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(Object[].class)))
+                .thenThrow(new RedisConnectionFailureException("down"));
+        BufferManagerService redisService = new BufferManagerService(restTemplate, redisTemplate, new ObjectMapper());
+        ReflectionTestUtils.setField(redisService, "customerServiceUrl", "http://localhost:8082");
+
+        assertTrue(walkOneStep(redisService, "sess-direct").isPresent());
+
+        verify(restTemplate, timeout(2000)).postForObject(
+                eq("http://localhost:8082/api/v1/sessions/sess-direct/footsteps"), any(), eq(Object.class));
     }
 }

@@ -11,6 +11,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import org.springframework.test.util.ReflectionTestUtils;
+
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
@@ -78,6 +80,8 @@ class PaymentSecurityTest {
     void testInternalServiceKeyGrantsRoleService() throws Exception {
         JwtProvider provider = new JwtProvider(SECRET);
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider);
+
+        ReflectionTestUtils.setField(filter, "internalServiceKey", "smart-insole-internal-service-secret");
 
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("X-Internal-Service-Key", "smart-insole-internal-service-secret");

@@ -108,4 +108,16 @@ class PaymentControllerTest {
         assertEquals("UP", resp.getBody().get("status"));
         assertEquals(8083, resp.getBody().get("port"));
     }
+
+    @Test
+    @DisplayName("Only staff can list the devices of all customers")
+    void testListIssuedDevicesIsStaffOnly() {
+        authenticateCustomer("patient_le", "CUST-8801");
+        assertEquals(HttpStatus.FORBIDDEN, controller.listIssuedDevices().getStatusCode());
+        verify(paymentOrderService, never()).listIssuedDevices();
+
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "admin", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+        assertEquals(HttpStatus.OK, controller.listIssuedDevices().getStatusCode());
+    }
 }

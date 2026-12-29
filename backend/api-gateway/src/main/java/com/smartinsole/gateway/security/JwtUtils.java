@@ -15,7 +15,7 @@ import java.util.Map;
 @Component
 public class JwtUtils {
 
-    @Value("${jwt.secret:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}")
+    @Value("${jwt.secret}")
     private String jwtSecret;
 
     @Value("${jwt.expirationMs:86400000}")

@@ -1,10 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Save, AlertCircle, Plus, Check, Cpu } from 'lucide-react';
 import { customerApi } from '../../api/customerApi';
-import {
-  verificationStore,
-  generateSensorSerial,
-} from '../../api/verificationStore';
+import { paymentApi } from '../../api/paymentApi';
 
 const COMMON_CONDITIONS = [
   'Bàn chân bẹt (Flat Foot)',
@@ -16,7 +13,14 @@ const COMMON_CONDITIONS = [
   'Đau khớp gối do lệch trục bàn chân',
 ];
 
-export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
+const isValidPhone = (phone) => /^0\d{9}$/.test(phone.replace(/[\s.-]/g, ''));
+
+const deviceSizeFor = (shoeSizeEu) => {
+  if (shoeSizeEu < 39) return 'S';
+  return shoeSizeEu < 43 ? 'M' : 'L';
+};
+
+export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved, focusDevice = false }) => {
   const [formData, setFormData] = useState({
     fullName: '',
     phoneNumber: '',
@@ -28,21 +32,16 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
     heightCm: 172.0,
     address: '',
     medicalNotes: '',
-    sensorCode: '',
-    secondSensorCode: '',
-    deviceMac: 'E4:65:B8:1A:2B:3C',
-    initialTickets: 1,
   });
+  const [serials, setSerials] = useState(['', '']);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const nameInputRef = useRef(null);
+  const serialInputRef = useRef(null);
 
   useEffect(() => {
     if (customerToEdit) {
-      const boundSensors = verificationStore.getSensorsByCustomerId(customerToEdit.id);
-      const primary = boundSensors[0];
-      const secondary = boundSensors[1];
       setFormData({
         fullName: customerToEdit.fullName || '',
         phoneNumber: customerToEdit.phoneNumber || '',
@@ -54,10 +53,6 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         heightCm: customerToEdit.heightCm || 172.0,
         address: customerToEdit.address || '',
         medicalNotes: customerToEdit.medicalNotes || '',
-        sensorCode: primary?.sensorCode || generateSensorSerial(),
-        secondSensorCode: secondary?.sensorCode || '',
-        deviceMac: primary?.deviceMac || 'E4:65:B8:1A:2B:3C',
-        initialTickets: 0,
       });
     } else {
       setFormData({
@@ -71,12 +66,9 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
         heightCm: 172.0,
         address: '',
         medicalNotes: '',
-        sensorCode: generateSensorSerial(),
-        secondSensorCode: '',
-        deviceMac: 'E4:65:B8:3F:9A:1C',
-        initialTickets: 1,
       });
     }
+    setSerials(['', '']);
     setError('');
   }, [customerToEdit, isOpen]);
 
@@ -84,7 +76,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
     if (!isOpen) return;
 
     const timer = setTimeout(() => {
-      nameInputRef.current?.focus();
+      (focusDevice ? serialInputRef : nameInputRef).current?.focus();
     }, 50);
 
     const handleKeyDown = (e) => {
@@ -98,7 +90,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
       clearTimeout(timer);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, loading, onClose]);
+  }, [isOpen, loading, onClose, focusDevice]);
 
   if (!isOpen) return null;
 
@@ -137,57 +129,46 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
       setError('Số điện thoại liên hệ là bắt buộc.');
       return;
     }
-    if (!formData.sensorCode.trim()) {
-      setError('Vui lòng nhập hoặc tạo Mã Cảm Biến bàn giao cho khách.');
+    if (formData.phoneNumber !== customerToEdit?.phoneNumber && !isValidPhone(formData.phoneNumber)) {
+      setError('Số điện thoại phải có đúng 10 chữ số và bắt đầu bằng số 0.');
       return;
     }
 
     setLoading(true);
     setError('');
 
+    let saved;
     try {
-      let saved;
-      try {
-        if (customerToEdit && customerToEdit.id) {
-          saved = await customerApi.updateCustomer(customerToEdit.id, formData);
-        } else {
-          saved = await customerApi.createCustomer(formData);
-        }
-      } catch {
-        saved = {
-          ...formData,
-          id:
-            customerToEdit?.id ||
-            `CUST-${Math.floor(1000 + Math.random() * 9000)}`,
-          createdAt: customerToEdit?.createdAt || new Date().toISOString(),
-        };
-      }
-
-      const sensorRecord = verificationStore.upsertSensorForCustomer(
-        saved,
-        formData.sensorCode.trim().toUpperCase(),
-        formData.deviceMac.trim(),
-        formData.secondSensorCode.trim().toUpperCase()
-      );
-
-      let issuedTickets = [];
-      if (!customerToEdit && Number(formData.initialTickets) > 0) {
-        issuedTickets = verificationStore.issueTicket({
-          customerId: saved.id,
-          customerName: saved.fullName,
-          sensorCode: 'SHARED_WALLET',
-          quantity: Number(formData.initialTickets),
-        });
-      }
-
-      onSaved(saved, sensorRecord, issuedTickets);
-      onClose();
+      saved = customerToEdit?.id
+        ? await customerApi.updateCustomer(customerToEdit.id, formData)
+        : await customerApi.createCustomer(formData);
     } catch (err) {
-      console.error('Lỗi khi lưu khách hàng:', err);
-      setError('Không thể lưu thông tin khách hàng. Vui lòng thử lại.');
-    } finally {
+      setError(
+        err?.response?.data?.message ||
+          'Máy chủ chưa lưu được hồ sơ này. Thông tin bạn nhập vẫn còn, vui lòng thử lại sau.'
+      );
       setLoading(false);
+      return;
     }
+
+    // The profile is saved from here on; a rejected serial is reported without hiding that
+    const devices = [];
+    const deviceErrors = [];
+    for (const serial of new Set(serials.map((s) => s.trim()).filter(Boolean))) {
+      try {
+        const result = await paymentApi.activateDeviceBySerial(saved.id, {
+          sensorCode: serial,
+          deviceSize: deviceSizeFor(saved.shoeSizeEu || formData.shoeSizeEu),
+        });
+        devices.push(result.device);
+      } catch (err) {
+        deviceErrors.push(err?.response?.data?.message || `Chưa gán được thiết bị ${serial}, vui lòng thử lại.`);
+      }
+    }
+
+    setLoading(false);
+    onSaved(saved, { devices, deviceErrors });
+    onClose();
   };
 
   return (
@@ -210,7 +191,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 : 'Đăng Ký Người Mua Cảm Biến Mới'}
             </h3>
             <p className="text-xs text-teal-50 mt-0.5">
-              Cấp sẵn Mã Thiết Bị vào tài khoản khách (hỗ trợ mua 1 hoặc 2+ thiết bị) và nạp ví lượt quét
+              Có thể gán thiết bị ngay bằng mã Serial, hoặc để sau
             </p>
           </div>
           <button
@@ -240,89 +221,36 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
           <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-3">
             <div className="flex items-center space-x-2 text-xs font-extrabold text-teal-900 uppercase tracking-wider">
               <Cpu className="w-4 h-4 text-teal-700" aria-hidden="true" />
-              <span>Cấp Mã Thiết Bị Vào Tài Khoản Khách Hàng</span>
+              <span>{customerToEdit ? 'Gán Thêm Thiết Bị (Không Bắt Buộc)' : 'Gán Thiết Bị (Không Bắt Buộc)'}</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label htmlFor="cust-sensor-code" className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Thiết Bị #1 (Sensor ID) *
-                </label>
-                <input
-                  id="cust-sensor-code"
-                  type="text"
-                  value={formData.sensorCode}
-                  onChange={(e) =>
-                    setFormData({ ...formData, sensorCode: e.target.value.toUpperCase() })
-                  }
-                  required
-                  className="w-full px-3 py-2 text-xs font-mono font-bold border border-teal-300 rounded-xl bg-white text-teal-900 focus:outline-none focus:border-teal-600"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="cust-sensor-code-2" className="block text-[11px] font-bold text-slate-700">
-                    Thiết Bị #2 (Nếu mua 2 chiếc)
-                  </label>
-                  {!formData.secondSensorCode && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormData({ ...formData, secondSensorCode: generateSensorSerial() })
-                      }
-                      className="text-[10px] font-bold text-teal-700 hover:underline cursor-pointer"
-                    >
-                      + Sinh mã #2
-                    </button>
-                  )}
-                </div>
-                <input
-                  id="cust-sensor-code-2"
-                  type="text"
-                  value={formData.secondSensorCode}
-                  onChange={(e) =>
-                    setFormData({ ...formData, secondSensorCode: e.target.value.toUpperCase() })
-                  }
-                  placeholder="Để trống nếu mua 1 thiết bị"
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:border-teal-600"
-                />
-              </div>
-
-              {!customerToEdit ? (
-                <div>
-                  <label htmlFor="cust-init-tickets" className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Số Lượt Quét Ví Chung Cấp Kèm
-                  </label>
-                  <select
-                    id="cust-init-tickets"
-                    value={formData.initialTickets}
-                    onChange={(e) =>
-                      setFormData({ ...formData, initialTickets: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {serials.map((serial, index) => (
+                <div key={index}>
+                  <label
+                    htmlFor={`cust-serial-${index + 1}`}
+                    className="block text-[11px] font-bold text-slate-700 mb-1"
                   >
-                    <option value={1}>Tặng kèm 1 lượt quét</option>
-                    <option value={2}>Cấp kèm 2 lượt quét</option>
-                    <option value={3}>Cấp kèm 3 lượt quét</option>
-                    <option value={5}>Gói 5 lượt quét</option>
-                  </select>
-                </div>
-              ) : (
-                <div>
-                  <label htmlFor="cust-mac" className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Địa Chỉ BLE MAC
+                    Mã Serial thiết bị {index + 1}
                   </label>
                   <input
-                    id="cust-mac"
+                    ref={index === 0 ? serialInputRef : undefined}
+                    id={`cust-serial-${index + 1}`}
                     type="text"
-                    value={formData.deviceMac}
-                    onChange={(e) => setFormData({ ...formData, deviceMac: e.target.value })}
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white text-slate-900 focus:outline-none focus:border-teal-600"
+                    value={serial}
+                    onChange={(e) => {
+                      const value = e.target.value.toUpperCase();
+                      setSerials((prev) => prev.map((s, i) => (i === index ? value : s)));
+                    }}
+                    placeholder="Vd: 8809 hoặc SN-INS-2026-8809"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:border-teal-600"
                   />
                 </div>
-              )}
+              ))}
             </div>
+            <p className="text-[11px] text-slate-600">
+              Nhập mã in trên thiết bị. Hệ thống chỉ nhận thiết bị đã xuất xưởng và chưa có chủ.
+            </p>
           </div>
 
           {/* Row 1: Name and Phone */}
@@ -557,7 +485,7 @@ export const CustomerModal = ({ isOpen, onClose, customerToEdit, onSaved }) => {
                 ? 'Đang Lưu...'
                 : customerToEdit
                 ? 'Lưu Cập Nhật'
-                : 'Tạo Hồ Sơ & Cấp Thiết Bị'}
+                : 'Tạo Hồ Sơ'}
             </button>
           </div>
         </form>

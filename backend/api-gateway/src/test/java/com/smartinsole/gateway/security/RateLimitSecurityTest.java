@@ -33,6 +33,13 @@ class RateLimitSecurityTest {
                 .header("X-Forwarded-For", "198.51.100.77, 172.18.0.5")
                 .build();
         assertEquals("198.51.100.77", ClientIpResolver.resolveClientIp(proxyReq, true));
+
+        // Client sent a forged value, Nginx appended the address it really saw
+        MockServerHttpRequest forgedReq = MockServerHttpRequest.get("/api/v1/auth/login")
+                .remoteAddress(new InetSocketAddress("172.18.0.5", 45000))
+                .header("X-Forwarded-For", "1.2.3.4, 198.51.100.77")
+                .build();
+        assertEquals("198.51.100.77", ClientIpResolver.resolveClientIp(forgedReq, true));
     }
 
     @Test

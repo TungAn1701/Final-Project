@@ -1,10 +1,12 @@
 package com.smartinsole.payment.service;
 
 import com.smartinsole.payment.entity.CustomerDeviceEntity;
+import com.smartinsole.payment.entity.ManufacturedDeviceEntity;
 import com.smartinsole.payment.entity.OrderEntity;
 import com.smartinsole.payment.entity.PaymentTransactionEntity;
 import com.smartinsole.payment.entity.ScanCreditLedgerEntity;
 import com.smartinsole.payment.repository.CustomerDeviceRepository;
+import com.smartinsole.payment.repository.ManufacturedDeviceRepository;
 import com.smartinsole.payment.repository.OrderRepository;
 import com.smartinsole.payment.repository.PaymentTransactionRepository;
 import com.smartinsole.payment.repository.ScanCreditLedgerRepository;
@@ -55,8 +57,10 @@ public class PaymentOrderService {
     private final PaymentTransactionRepository txRepository;
     private final CustomerDeviceRepository deviceRepository;
     private final ScanCreditLedgerRepository ledgerRepository;
+    private final ManufacturedDeviceRepository manufacturedRepository;
     private final MoMoSignatureService momoSignatureService;
     private final StringRedisTemplate redisTemplate;
+    private final StripeCheckoutClient stripeClient;
     private final ConcurrentHashMap<String, Object> localWalletLocks = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -75,15 +79,19 @@ public class PaymentOrderService {
             PaymentTransactionRepository txRepository,
             CustomerDeviceRepository deviceRepository,
             ScanCreditLedgerRepository ledgerRepository,
+            ManufacturedDeviceRepository manufacturedRepository,
             MoMoSignatureService momoSignatureService,
-            @Autowired(required = false) StringRedisTemplate redisTemplate
+            @Autowired(required = false) StringRedisTemplate redisTemplate,
+            StripeCheckoutClient stripeClient
     ) {
         this.orderRepository = orderRepository;
         this.txRepository = txRepository;
         this.deviceRepository = deviceRepository;
         this.ledgerRepository = ledgerRepository;
+        this.manufacturedRepository = manufacturedRepository;
         this.momoSignatureService = momoSignatureService;
         this.redisTemplate = redisTemplate;
+        this.stripeClient = stripeClient;
     }
 
     public PaymentOrderService(
@@ -91,9 +99,23 @@ public class PaymentOrderService {
             PaymentTransactionRepository txRepository,
             CustomerDeviceRepository deviceRepository,
             ScanCreditLedgerRepository ledgerRepository,
+            ManufacturedDeviceRepository manufacturedRepository,
+            MoMoSignatureService momoSignatureService,
+            StringRedisTemplate redisTemplate
+    ) {
+        this(orderRepository, txRepository, deviceRepository, ledgerRepository, manufacturedRepository,
+                momoSignatureService, redisTemplate, null);
+    }
+
+    public PaymentOrderService(
+            OrderRepository orderRepository,
+            PaymentTransactionRepository txRepository,
+            CustomerDeviceRepository deviceRepository,
+            ScanCreditLedgerRepository ledgerRepository,
+            ManufacturedDeviceRepository manufacturedRepository,
             MoMoSignatureService momoSignatureService
     ) {
-        this(orderRepository, txRepository, deviceRepository, ledgerRepository, momoSignatureService, null);
+        this(orderRepository, txRepository, deviceRepository, ledgerRepository, manufacturedRepository, momoSignatureService, null);
     }
 
     public record CreditPackage(String id, int credits, long priceVnd) {}
@@ -154,7 +176,6 @@ public class PaymentOrderService {
         private String payUrl;
         private String qrCodeUrl;
         private String signature;
-        private String stripeClientSecret;
         private boolean sandboxMode;
     }
 
@@ -247,9 +268,9 @@ public class PaymentOrderService {
         String requestId = "REQ-" + UUID.randomUUID().toString().substring(0, 12).toUpperCase();
         String gateway = order.getGateway();
         String signature = null;
-        String payUrl;
+        // Stripe orders get their payment page from startStripeCheckout
+        String payUrl = null;
         String qrCodeUrl = null;
-        String stripeClientSecret = null;
 
         if ("MOMO".equals(gateway)) {
             signature = momoSignatureService.signCreateRequest(
@@ -265,10 +286,6 @@ public class PaymentOrderService {
             payUrl = "https://test-payment.momo.vn/v2/gateway/pay?orderId=" + order.getOrderCode() + "&requestId=" + requestId;
             qrCodeUrl = "momo://app?action=payWithApp&partnerCode=" + momoSignatureService.getPartnerCode()
                     + "&orderId=" + order.getOrderCode() + "&amount=" + order.getAmountVnd();
-        } else {
-            String intentId = "pi_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-            stripeClientSecret = intentId + "_secret_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            payUrl = "https://checkout.stripe.com/c/pay/" + intentId;
         }
 
         PaymentTransactionEntity tx = PaymentTransactionEntity.builder()
@@ -293,7 +310,6 @@ public class PaymentOrderService {
                 .payUrl(payUrl)
                 .qrCodeUrl(qrCodeUrl)
                 .signature(signature)
-                .stripeClientSecret(stripeClientSecret)
                 .sandboxMode(sandboxEnabled)
                 .build();
     }
@@ -337,7 +353,7 @@ public class PaymentOrderService {
     }
 
     /**
-     * Confirm sandbox payment (MoMo Sandbox or Stripe Test Card) using real internal HMAC verification.
+     * Confirm a simulated MoMo payment using real internal HMAC verification. Stripe orders are settled only by Stripe.
      */
     @Transactional
     public PaymentFulfillmentResponse confirmSandboxPayment(String orderCode, String requesterCustomerId, boolean isStaff) {
@@ -350,38 +366,164 @@ public class PaymentOrderService {
         if (!isStaff && !order.getCustomerId().equals(requesterCustomerId)) {
             throw new SecurityException("Bạn không có quyền xác nhận thanh toán cho đơn hàng này.");
         }
+        if (!"MOMO".equals(order.getGateway())) {
+            throw new IllegalStateException("Đơn hàng này thanh toán qua Stripe, không thể xác nhận giả lập.");
+        }
 
         PaymentTransactionEntity tx = txRepository.findByOrderCode(orderCode).orElse(null);
         String requestId = tx != null ? tx.getRequestId() : "REQ-" + orderCode;
-        String transId = ("MOMO".equals(order.getGateway()) ? "MOMO-TX-" : "STRIPE-CH-")
-                + (100000000 + secureRandom.nextInt(900000000));
+        String transId = "MOMO-TX-" + (100000000 + secureRandom.nextInt(900000000));
 
-        if ("MOMO".equals(order.getGateway())) {
-            long now = System.currentTimeMillis();
-            String sig = momoSignatureService.signIpnPayload(
-                    order.getAmountVnd(), "", "Successful.", order.getOrderCode(),
-                    tx != null ? tx.getRawMessage() : "", "momo_wallet", "qr",
-                    requestId, now, 0, transId
-            );
-            MoMoIpnRequest syntheticIpn = MoMoIpnRequest.builder()
-                    .partnerCode(momoSignatureService.getPartnerCode())
-                    .orderId(order.getOrderCode())
-                    .requestId(requestId)
-                    .amount(order.getAmountVnd())
-                    .orderInfo(tx != null ? tx.getRawMessage() : "")
-                    .orderType("momo_wallet")
-                    .payType("qr")
-                    .transId(transId)
-                    .resultCode(0)
-                    .message("Successful.")
-                    .responseTime(now)
-                    .extraData("")
-                    .signature(sig)
-                    .build();
-            return handleMoMoIpn(syntheticIpn);
+        long now = System.currentTimeMillis();
+        String sig = momoSignatureService.signIpnPayload(
+                order.getAmountVnd(), "", "Successful.", order.getOrderCode(),
+                tx != null ? tx.getRawMessage() : "", "momo_wallet", "qr",
+                requestId, now, 0, transId
+        );
+        MoMoIpnRequest syntheticIpn = MoMoIpnRequest.builder()
+                .partnerCode(momoSignatureService.getPartnerCode())
+                .orderId(order.getOrderCode())
+                .requestId(requestId)
+                .amount(order.getAmountVnd())
+                .orderInfo(tx != null ? tx.getRawMessage() : "")
+                .orderType("momo_wallet")
+                .payType("qr")
+                .transId(transId)
+                .resultCode(0)
+                .message("Successful.")
+                .responseTime(now)
+                .extraData("")
+                .signature(sig)
+                .build();
+        return handleMoMoIpn(syntheticIpn);
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class StripePaymentResponse {
+        private OrderEntity order;
+        private String checkoutUrl; // Stripe payment page, set only while the order still has to be paid
+        private boolean paid;
+        private boolean expired;
+        private List<CustomerDeviceEntity> devices;
+    }
+
+    /**
+     * Open Stripe's payment page for an unpaid order. An unfinished page is reused, so that one order
+     * never has two pages open that could both be paid.
+     */
+    @Transactional
+    public StripePaymentResponse startStripeCheckout(String orderCode, String requesterCustomerId, boolean isStaff) {
+        OrderEntity order = lockOwnOrder(orderCode, requesterCustomerId, isStaff);
+        if ("PAID".equals(order.getStatus())) {
+            return stripeResponse(order, null);
+        }
+        PaymentTransactionEntity tx = txRepository.findByOrderCode(orderCode)
+                .orElseThrow(() -> new NoSuchElementException("Không tìm thấy giao dịch của đơn hàng: " + orderCode));
+
+        String previousSessionId = stripeSessionId(tx);
+        if (previousSessionId != null) {
+            StripeCheckoutClient.Session previous = stripeClient.retrieveSession(previousSessionId);
+            if (previous.isPaid()) {
+                settleStripeSession(order, previous);
+                return stripeResponse(order, null);
+            }
+            if (previous.isOpen()) {
+                return stripeResponse(order, previous);
+            }
         }
 
-        return fulfillPayment(order, 0, transId, "Stripe Sandbox PaymentIntent Succeeded");
+        String productName = "DEVICE".equals(order.getOrderType())
+                ? "Cảm biến SoleSense Size " + order.getDeviceSize() + " x" + order.getQuantity()
+                : "SoleSense +" + order.getBonusCredits() + " lượt quét";
+        StripeCheckoutClient.Session session = stripeClient.createSession(
+                orderCode, order.getAmountVnd(), productName,
+                order.getId() + ":" + (previousSessionId != null ? previousSessionId : "first")
+        );
+
+        order.setGateway("STRIPE");
+        order.setStatus("PENDING");
+        orderRepository.save(order);
+        tx.setGateway("STRIPE");
+        tx.setStatus("INITIATED");
+        tx.setGatewayTransId(session.id());
+        tx.setPayUrl(null);
+        tx.setQrCodeUrl(null);
+        tx.setSignature(null);
+        txRepository.save(tx);
+        return stripeResponse(order, session);
+    }
+
+    /** Ask Stripe whether the order has been paid, and settle it if so. */
+    @Transactional
+    public StripePaymentResponse verifyStripePayment(String orderCode, String requesterCustomerId, boolean isStaff) {
+        OrderEntity order = lockOwnOrder(orderCode, requesterCustomerId, isStaff);
+        if ("PAID".equals(order.getStatus())) {
+            return stripeResponse(order, null);
+        }
+        String sessionId = txRepository.findByOrderCode(orderCode).map(this::stripeSessionId).orElse(null);
+        if (sessionId == null) {
+            throw new IllegalStateException("Đơn hàng này chưa mở thanh toán Stripe.");
+        }
+        StripeCheckoutClient.Session session = stripeClient.retrieveSession(sessionId);
+        if (session.isPaid()) {
+            settleStripeSession(order, session);
+        }
+        return stripeResponse(order, session);
+    }
+
+    /** Settle an order from a signed Stripe webhook. Events for unknown orders are ignored. */
+    @Transactional
+    public void handleStripeWebhook(String payload, String signatureHeader) {
+        StripeCheckoutClient.Session session = stripeClient.parseWebhook(payload, signatureHeader);
+        if (session == null || !session.isPaid() || session.orderCode() == null) {
+            return;
+        }
+        Optional<OrderEntity> order = orderRepository.findByOrderCodeForUpdate(session.orderCode());
+        if (order.isEmpty()) {
+            log.warn("Ignored Stripe webhook for unknown order {}", session.orderCode());
+            return;
+        }
+        settleStripeSession(order.get(), session);
+    }
+
+    private void settleStripeSession(OrderEntity order, StripeCheckoutClient.Session session) {
+        if (!order.getOrderCode().equals(session.orderCode())
+                || session.amountTotal() != order.getAmountVnd()
+                || !"vnd".equalsIgnoreCase(session.currency())) {
+            log.error("Stripe session {} does not match order {}", session.id(), order.getOrderCode());
+            throw new SecurityException("Giao dịch Stripe không khớp với đơn hàng.");
+        }
+        fulfillPayment(order, 0,
+                session.paymentIntentId() != null ? session.paymentIntentId() : session.id(),
+                "Stripe Checkout paid");
+    }
+
+    private OrderEntity lockOwnOrder(String orderCode, String requesterCustomerId, boolean isStaff) {
+        OrderEntity order = orderRepository.findByOrderCodeForUpdate(orderCode)
+                .orElseThrow(() -> new NoSuchElementException("Không tìm thấy đơn hàng: " + orderCode));
+        if (!isStaff && !order.getCustomerId().equals(requesterCustomerId)) {
+            throw new SecurityException("Bạn không có quyền thanh toán đơn hàng này.");
+        }
+        return order;
+    }
+
+    private String stripeSessionId(PaymentTransactionEntity tx) {
+        String id = tx.getGatewayTransId();
+        return id != null && id.startsWith("cs_") ? id : null;
+    }
+
+    private StripePaymentResponse stripeResponse(OrderEntity order, StripeCheckoutClient.Session session) {
+        boolean paid = "PAID".equals(order.getStatus());
+        return StripePaymentResponse.builder()
+                .order(order)
+                .paid(paid)
+                .checkoutUrl(!paid && session != null && session.isOpen() ? session.url() : null)
+                .expired(!paid && session != null && "expired".equals(session.status()))
+                .devices(paid ? deviceRepository.findByOrderCode(order.getOrderCode()) : Collections.emptyList())
+                .build();
     }
 
     private PaymentFulfillmentResponse fulfillPayment(OrderEntity order, int resultCode, String transId, String message) {
@@ -473,6 +615,10 @@ public class PaymentOrderService {
                 .build();
     }
 
+    public List<CustomerDeviceEntity> listIssuedDevices() {
+        return deviceRepository.findAll();
+    }
+
     public Map<String, Object> getWalletSummary(String customerId) {
         int remaining = ledgerRepository.sumCreditsByCustomerId(customerId);
         int used = ledgerRepository.sumConsumedCreditsByCustomerId(customerId);
@@ -487,6 +633,26 @@ public class PaymentOrderService {
         summary.put("devices", devices);
         summary.put("orders", orders);
         return summary;
+    }
+
+    /** Staff register serials of devices that left the factory; returns how many were new. */
+    @Transactional
+    public int registerManufacturedDevices(List<String> sensorCodes) {
+        if (sensorCodes == null || sensorCodes.isEmpty() || sensorCodes.size() > 500) {
+            throw new IllegalArgumentException("Cần từ 1 đến 500 mã Serial.");
+        }
+        int added = 0;
+        for (String raw : new LinkedHashSet<>(sensorCodes)) {
+            String code = raw == null ? "" : raw.trim().toUpperCase();
+            if (code.length() > 40 || !code.matches("^SN-[A-Z0-9-]+$")) {
+                throw new IllegalArgumentException("Mã Serial không hợp lệ: " + raw);
+            }
+            if (!manufacturedRepository.existsById(code)) {
+                manufacturedRepository.save(ManufacturedDeviceEntity.builder().sensorCode(code).build());
+                added++;
+            }
+        }
+        return added;
     }
 
     @Transactional
@@ -529,6 +695,10 @@ public class PaymentOrderService {
             throw new IllegalStateException("Mã thiết bị " + sensorCode + " đã được kích hoạt trên tài khoản khác.");
         }
 
+        if (!manufacturedRepository.existsById(sensorCode)) {
+            throw new IllegalArgumentException("Không tìm thấy thiết bị " + sensorCode + ". Vui lòng kiểm tra lại mã Serial in trên thiết bị.");
+        }
+
         String size = (deviceSize != null && SIZE_TO_EU.containsKey(deviceSize.trim().toUpperCase()))
                 ? deviceSize.trim().toUpperCase()
                 : "M";
@@ -557,7 +727,9 @@ public class PaymentOrderService {
         return res;
     }
 
-    @Transactional
+    /**
+     * Deliberately not @Transactional: the debit must commit (inside ledgerRepository.save) before the wallet lock is released.
+     */
     public Map<String, Object> consumeScanCredit(String customerId, String sensorCode, String sessionId) {
         String lockKey = WALLET_LOCK_PREFIX + customerId;
         String lockToken = UUID.randomUUID().toString();
@@ -653,11 +825,13 @@ public class PaymentOrderService {
 
     private String generateUniqueShortCode() {
         for (int attempt = 0; attempt < 20; attempt++) {
-            String code = String.valueOf(1000 + secureRandom.nextInt(9000));
-            if (!deviceRepository.existsBySensorCode("SN-INS-2026-" + code)) {
+            // Move on to 6 digits when 4-digit codes are nearly used up
+            String code = String.valueOf(attempt < 10 ? 1000 + secureRandom.nextInt(9000) : 100000 + secureRandom.nextInt(900000));
+            String sensorCode = "SN-INS-2026-" + code;
+            if (!deviceRepository.existsBySensorCode(sensorCode) && !manufacturedRepository.existsById(sensorCode)) {
                 return code;
             }
         }
-        return String.valueOf(System.currentTimeMillis() % 10000);
+        throw new IllegalStateException("Không tạo được mã thiết bị mới. Vui lòng thử lại.");
     }
 }

@@ -24,8 +24,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtProvider jwtProvider;
     private final CustomerCacheService cacheService;
 
-    @Value("${internal.service.key:smart-insole-internal-service-secret}")
-    private String internalServiceKey = "smart-insole-internal-service-secret";
+    @Value("${internal.service.key}")
+    private String internalServiceKey;
 
     @Autowired
     public JwtAuthenticationFilter(

@@ -1,33 +1,48 @@
 package com.smartinsole.payment.config;
 
 import com.smartinsole.payment.entity.CustomerDeviceEntity;
+import com.smartinsole.payment.entity.ManufacturedDeviceEntity;
 import com.smartinsole.payment.entity.ScanCreditLedgerEntity;
 import com.smartinsole.payment.repository.CustomerDeviceRepository;
+import com.smartinsole.payment.repository.ManufacturedDeviceRepository;
 import com.smartinsole.payment.repository.ScanCreditLedgerRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
 @Component
+@ConditionalOnProperty(name = "app.seed-demo-data", havingValue = "true")
 public class PaymentDataInitializer implements CommandLineRunner {
 
     private final CustomerDeviceRepository deviceRepository;
     private final ScanCreditLedgerRepository ledgerRepository;
+    private final ManufacturedDeviceRepository manufacturedRepository;
 
     public PaymentDataInitializer(
             CustomerDeviceRepository deviceRepository,
-            ScanCreditLedgerRepository ledgerRepository
+            ScanCreditLedgerRepository ledgerRepository,
+            ManufacturedDeviceRepository manufacturedRepository
     ) {
         this.deviceRepository = deviceRepository;
         this.ledgerRepository = ledgerRepository;
+        this.manufacturedRepository = manufacturedRepository;
     }
 
     @Override
     public void run(String... args) {
         try {
+            // Serials used by the demo screens (8809 is the example shown in the activation form)
+            for (String code : List.of("8801", "8802", "8803", "8804", "8809", "8905")) {
+                String sensorCode = "SN-INS-2026-" + code;
+                if (!manufacturedRepository.existsById(sensorCode)) {
+                    manufacturedRepository.save(ManufacturedDeviceEntity.builder().sensorCode(sensorCode).build());
+                }
+            }
             if (!deviceRepository.existsBySensorCode("SN-INS-2026-8801")) {
                 deviceRepository.save(CustomerDeviceEntity.builder()
                         .id(UUID.randomUUID().toString())

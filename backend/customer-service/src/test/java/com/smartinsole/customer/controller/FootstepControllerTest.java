@@ -9,6 +9,7 @@ import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.FootstepMeasurementRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
 import com.smartinsole.customer.service.AiInferenceClientService;
+import com.smartinsole.customer.service.FootstepRecordingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,15 +42,20 @@ class FootstepControllerTest {
 
     private FootstepController controller;
 
+    private FootstepController controllerWith(AiInferenceClientService ai) {
+        return new FootstepController(footstepRepository, sessionRepository,
+                new FootstepRecordingService(footstepRepository, sessionRepository, null, ai, null), null);
+    }
+
     @BeforeEach
     void setUp() {
-        controller = new FootstepController(footstepRepository, sessionRepository);
+        controller = controllerWith(null);
     }
 
     @Test
     @DisplayName("Record footstep: session not found")
     void testRecordFootstepSessionNotFound() {
-        when(sessionRepository.findById("s-none")).thenReturn(Optional.empty());
+        when(sessionRepository.findWithCustomerById("s-none")).thenReturn(Optional.empty());
 
         FootstepRawDataDto raw = FootstepRawDataDto.builder().stepId(1).build();
         ResponseEntity<FootstepRecordDto> resp = controller.recordFootstep("s-none", raw);
@@ -67,7 +73,8 @@ class FootstepControllerTest {
                 .stepCount(5)
                 .build();
 
-        when(sessionRepository.findById("sess-1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findWithCustomerById("sess-1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-1")).thenReturn(Optional.of(session));
 
         FSRSampleDto s1 = FSRSampleDto.builder().p0(290.0).p1(20.0).p2(30.0).p3(40.0).p4(50.0).p5(60.0).build();
         FSRSampleDto s2 = FSRSampleDto.builder().p0(150.0).p1(240.0).p2(180.0).p3(120.0).p4(90.0).p5(70.0).build();
@@ -86,8 +93,6 @@ class FootstepControllerTest {
             return entity;
         });
 
-        doNothing().when(sessionRepository).incrementStepCount("sess-1");
-
         ResponseEntity<FootstepRecordDto> resp = controller.recordFootstep("sess-1", raw);
 
         assertEquals(HttpStatus.CREATED, resp.getStatusCode());
@@ -96,20 +101,19 @@ class FootstepControllerTest {
         assertEquals(6, resp.getBody().getStepNumber());
         assertEquals(290.0, resp.getBody().getPeakPressureP0());
         assertEquals(240.0, resp.getBody().getPeakPressureP1());
-        verify(sessionRepository, times(1)).incrementStepCount("sess-1");
+        assertEquals(6, session.getStepCount());
     }
 
     @Test
     @DisplayName("Right-foot step calls Strategy 1-3-1-1 AI service and persists ML + 7 CAD specs")
     void testRecordRightFootstepWithAiInference() {
-        FootstepController aiController = new FootstepController(
-                footstepRepository, sessionRepository, null, aiInferenceClient
-        );
+        FootstepController aiController = controllerWith(aiInferenceClient);
         CustomerEntity customer = CustomerEntity.builder()
                 .id("CUST-8801").fullName("Nam").shoeSizeEu(42.0).weightKg(74.0).heightCm(175.0).build();
         GaitSessionEntity session = GaitSessionEntity.builder().id("sess-ai").customer(customer).build();
 
-        when(sessionRepository.findById("sess-ai")).thenReturn(Optional.of(session));
+        when(sessionRepository.findWithCustomerById("sess-ai")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-ai")).thenReturn(Optional.of(session));
 
         AiInferenceClientService.AiStepPrediction pred = AiInferenceClientService.AiStepPrediction.builder()
                 .validStep(true)
@@ -157,13 +161,12 @@ class FootstepControllerTest {
     @Test
     @DisplayName("Left-foot step skips AI inference and is marked SKIPPED_LEFT")
     void testRecordLeftFootstepSkipsAi() {
-        FootstepController aiController = new FootstepController(
-                footstepRepository, sessionRepository, null, aiInferenceClient
-        );
+        FootstepController aiController = controllerWith(aiInferenceClient);
         CustomerEntity customer = CustomerEntity.builder().id("CUST-8801").fullName("Nam").build();
         GaitSessionEntity session = GaitSessionEntity.builder().id("sess-left").customer(customer).build();
 
-        when(sessionRepository.findById("sess-left")).thenReturn(Optional.of(session));
+        when(sessionRepository.findWithCustomerById("sess-left")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-left")).thenReturn(Optional.of(session));
         when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-left")).thenReturn(List.of());
         when(sessionRepository.save(any(GaitSessionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -182,13 +185,12 @@ class FootstepControllerTest {
     @Test
     @DisplayName("AI service failure still persists raw footstep with FAILED analysisStatus")
     void testRecordFootstepAiFallbackOnTimeout() {
-        FootstepController aiController = new FootstepController(
-                footstepRepository, sessionRepository, null, aiInferenceClient
-        );
+        FootstepController aiController = controllerWith(aiInferenceClient);
         CustomerEntity customer = CustomerEntity.builder().id("CUST-8801").fullName("Nam").build();
         GaitSessionEntity session = GaitSessionEntity.builder().id("sess-fail").customer(customer).build();
 
-        when(sessionRepository.findById("sess-fail")).thenReturn(Optional.of(session));
+        when(sessionRepository.findWithCustomerById("sess-fail")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-fail")).thenReturn(Optional.of(session));
         when(aiInferenceClient.predictStep(any(), eq(customer))).thenReturn(Optional.empty());
         when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-fail")).thenReturn(List.of());
@@ -203,6 +205,46 @@ class FootstepControllerTest {
         assertEquals(HttpStatus.CREATED, resp.getStatusCode());
         assertEquals("FAILED", resp.getBody().getAnalysisStatus());
         assertEquals(170.0, resp.getBody().getPeakPressureP0());
+    }
+
+    @Test
+    @DisplayName("Session with only rejected steps gets NO_VALID_STEPS and no diagnosis or CAD values")
+    void testInvalidStepsGiveNoDiagnosis() {
+        GaitSessionEntity session = GaitSessionEntity.builder()
+                .id("sess-bad").customer(CustomerEntity.builder().id("CUST-1").build()).build();
+        when(sessionRepository.findWithCustomerById("sess-bad")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-bad")).thenReturn(Optional.of(session));
+        when(aiInferenceClient.predictStep(any(), any())).thenReturn(Optional.of(
+                AiInferenceClientService.AiStepPrediction.builder().validStep(false).archClass(2).archIndexPredicted(0.3).build()));
+        when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-bad")).thenReturn(List.of(
+                FootstepMeasurementEntity.builder().footSide("right").analysisStatus("INVALID_STEP")
+                        .validStep(false).archClass(2).archIndexPredicted(0.3).build()));
+
+        controllerWith(aiInferenceClient).recordFootstep("sess-bad", FootstepRawDataDto.builder()
+                .stepId(1).footSide("right").samples(List.of(new FSRSampleDto())).build());
+
+        assertEquals("NO_VALID_STEPS", session.getAnalysisStatus());
+        assertNull(session.getArchClass());
+        assertNull(session.getCadArchHeightMm());
+    }
+
+    @Test
+    @DisplayName("Repeated delivery of the same step is stored and counted once")
+    void testRepeatedDeliveryCountedOnce() {
+        GaitSessionEntity session = GaitSessionEntity.builder()
+                .id("sess-rep").customer(CustomerEntity.builder().id("CUST-1").build()).stepCount(1).build();
+        when(sessionRepository.findWithCustomerById("sess-rep")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-rep")).thenReturn(Optional.of(session));
+        when(footstepRepository.findAllById(List.of("uid-1"))).thenReturn(List.of(
+                FootstepMeasurementEntity.builder().id("uid-1").session(session).stepNumber(1).footSide("right").build()));
+
+        ResponseEntity<FootstepRecordDto> resp = controller.recordFootstep("sess-rep",
+                FootstepRawDataDto.builder().stepUid("uid-1").stepId(1).footSide("right").build());
+
+        assertEquals("uid-1", resp.getBody().getId());
+        assertEquals(1, session.getStepCount());
+        verify(footstepRepository, never()).save(any());
     }
 
     @Test

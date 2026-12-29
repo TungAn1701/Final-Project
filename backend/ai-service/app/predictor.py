@@ -13,7 +13,7 @@ Channel order [p0..p5]:
 
 import json
 import pathlib
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import joblib
 import numpy as np
@@ -233,32 +233,82 @@ class SmartInsole1311Service:
         height_cm: float = 172.0,
         fs_hz: float = 50.0,
     ) -> Dict[str, Any]:
-        length_cm, width_cm = derive_foot_dimensions(shoe_size_eu, foot_length_cm, foot_width_cm)
-        feat_vec, biomech = extract_features_from_signals(
-            signals_6ch=signals_6ch,
-            coords_x_mm=self.coords_x_mm,
-            coords_y_mm=self.coords_y_mm,
-            foot_length_cm=length_cm,
-            foot_width_cm=width_cm,
+        return self.predict_steps(
+            [(signals_6ch, fs_hz)],
+            shoe_size_eu=shoe_size_eu,
+            foot_length_cm=foot_length_cm,
+            foot_width_cm=foot_width_cm,
             weight_kg=weight_kg,
             height_cm=height_cm,
-            fs_hz=fs_hz,
-        )
-        feat = feat_vec.reshape(1, -1)
+        )[0]
 
-        valid_prob = float(self.stage1.predict_proba(feat)[0, 1])
-        is_valid = bool(valid_prob >= 0.5)
+    def predict_steps(
+        self,
+        steps: Sequence[Tuple[np.ndarray, float]],
+        shoe_size_eu: float = 42.0,
+        foot_length_cm: Optional[float] = None,
+        foot_width_cm: Optional[float] = None,
+        weight_kg: float = 68.0,
+        height_cm: float = 172.0,
+    ) -> List[Dict[str, Any]]:
+        """Run every model once over all (signals, fs_hz) steps of one person; results keep the input order."""
+        if not steps:
+            return []
+        length_cm, width_cm = derive_foot_dimensions(shoe_size_eu, foot_length_cm, foot_width_cm)
+        extracted = [
+            extract_features_from_signals(
+                signals_6ch=signals,
+                coords_x_mm=self.coords_x_mm,
+                coords_y_mm=self.coords_y_mm,
+                foot_length_cm=length_cm,
+                foot_width_cm=width_cm,
+                weight_kg=weight_kg,
+                height_cm=height_cm,
+                fs_hz=fs_hz,
+            )
+            for signals, fs_hz in steps
+        ]
+        feats = np.vstack([vec for vec, _ in extracted])
 
-        arch_probs = self.stage2_clf.predict_proba(feat)[0]
-        arch_cls = int(np.argmax(arch_probs))
-        ai_pred = float(self.stage2_ai.predict(feat)[0])
-        flat_prob = (
-            float(self.stage2_flat_bin.predict_proba(feat)[0, 1])
+        valid_probs = self.stage1.predict_proba(feats)[:, 1]
+        arch_probs = self.stage2_clf.predict_proba(feats)
+        ai_preds = self.stage2_ai.predict(feats)
+        flat_probs = (
+            self.stage2_flat_bin.predict_proba(feats)[:, 1]
             if self.stage2_flat_bin is not None
-            else float(arch_probs[2])
+            else arch_probs[:, 2]
         )
+        cads = self.stage3_cad.predict(feats)
+        valgus = self.fsr_valgus.predict_proba(feats)[:, 1] if self.fsr_valgus is not None else None
+        tca = self.fsr_tca.predict(feats) if self.fsr_tca is not None else None
 
-        cad = self.stage3_cad.predict(feat)[0]
+        return [
+            self._build_result(
+                biomech=extracted[i][1],
+                valid_prob=float(valid_probs[i]),
+                arch_probs=arch_probs[i],
+                ai_pred=float(ai_preds[i]),
+                flat_prob=float(flat_probs[i]),
+                cad=cads[i],
+                valgus_prob=float(valgus[i]) if valgus is not None else None,
+                tca_deg=float(tca[i]) if tca is not None else None,
+            )
+            for i in range(len(steps))
+        ]
+
+    def _build_result(
+        self,
+        biomech: Dict[str, float],
+        valid_prob: float,
+        arch_probs: np.ndarray,
+        ai_pred: float,
+        flat_prob: float,
+        cad: np.ndarray,
+        valgus_prob: Optional[float],
+        tca_deg: Optional[float],
+    ) -> Dict[str, Any]:
+        is_valid = bool(valid_prob >= 0.5)
+        arch_cls = int(np.argmax(arch_probs))
         result: Dict[str, Any] = {
             "sensor_layout": "1-3-1-1-TRIANGLE-RIGHT-41-43",
             "side": "Right",
@@ -287,10 +337,8 @@ class SmartInsole1311Service:
             },
             "biomechanics": biomech,
         }
-        if self.fsr_valgus is not None:
-            result["clinical_valgus_prob"] = round(
-                float(self.fsr_valgus.predict_proba(feat)[0, 1]), 4
-            )
-        if self.fsr_tca is not None:
-            result["tca_angle_deg_est"] = round(float(self.fsr_tca.predict(feat)[0]), 2)
+        if valgus_prob is not None:
+            result["clinical_valgus_prob"] = round(valgus_prob, 4)
+        if tca_deg is not None:
+            result["tca_angle_deg_est"] = round(tca_deg, 2)
         return result

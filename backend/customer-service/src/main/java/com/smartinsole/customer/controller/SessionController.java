@@ -8,16 +8,22 @@ import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
 import com.smartinsole.customer.service.CustomerCacheService;
+import com.smartinsole.customer.service.SessionStepQueueService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -25,23 +31,28 @@ import java.util.stream.Collectors;
 @RequestMapping
 public class SessionController {
 
+    private static final Set<String> DATA_SOURCES = Set.of("SIMULATED", "DEVICE");
+
     private final GaitSessionRepository sessionRepository;
     private final CustomerRepository customerRepository;
     private final CustomerCacheService cacheService;
+    private final SessionStepQueueService stepQueue;
 
     @Autowired
     public SessionController(
             GaitSessionRepository sessionRepository,
             CustomerRepository customerRepository,
-            @Autowired(required = false) CustomerCacheService cacheService
+            @Autowired(required = false) CustomerCacheService cacheService,
+            @Autowired(required = false) SessionStepQueueService stepQueue
     ) {
         this.sessionRepository = sessionRepository;
         this.customerRepository = customerRepository;
         this.cacheService = cacheService;
+        this.stepQueue = stepQueue;
     }
 
     public SessionController(GaitSessionRepository sessionRepository, CustomerRepository customerRepository) {
-        this(sessionRepository, customerRepository, null);
+        this(sessionRepository, customerRepository, null, null);
     }
 
     private GaitSessionDto toDto(GaitSessionEntity e) {
@@ -65,6 +76,7 @@ public class SessionController {
                 .stepCount(e.getStepCount())
                 .status(e.getStatus())
                 .notes(e.getNotes())
+                .dataSource(e.getDataSource())
                 .startTime(e.getStartTime())
                 .endTime(e.getEndTime())
                 .createdAt(e.getCreatedAt())
@@ -105,6 +117,15 @@ public class SessionController {
     // 1. Create a new Measurement Session
     @PostMapping("/api/v1/sessions")
     public ResponseEntity<GaitSessionDto> createSession(@RequestBody GaitSessionDto dto) {
+        if (dto.getCustomerId() == null || dto.getCustomerId().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thiếu mã khách hàng (customerId).");
+        }
+        if (dto.getId() != null && !dto.getId().isBlank() && !dto.getId().matches("^[A-Za-z0-9_-]{1,36}$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã phiên đo chỉ gồm chữ, số, '-' hoặc '_', tối đa 36 ký tự.");
+        }
+        if (dto.getDataSource() != null && !DATA_SOURCES.contains(dto.getDataSource())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nguồn dữ liệu chỉ nhận SIMULATED hoặc DEVICE.");
+        }
         if (isCustomerAccessDenied(dto.getCustomerId())) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
@@ -126,6 +147,7 @@ public class SessionController {
                 .sensorLayout(dto.getSensorLayout() != null ? dto.getSensorLayout() : SensorConstants.SENSOR_LAYOUT_NAME)
                 .analysisStatus("PENDING")
                 .notes(dto.getNotes())
+                .dataSource(dto.getDataSource())
                 .startTime(dto.getStartTime() != null ? dto.getStartTime() : LocalDateTime.now())
                 .build();
 
@@ -163,10 +185,11 @@ public class SessionController {
         return ResponseEntity.ok(dto);
     }
 
-    // 3. Mark Session Completed
+    // 3. Mark Session Completed; footsteps held in Redis are then analysed and stored in the background
+    @Transactional
     @PutMapping("/api/v1/sessions/{id}/complete")
     public ResponseEntity<GaitSessionDto> completeSession(@PathVariable String id) {
-        Optional<GaitSessionEntity> sessionOpt = sessionRepository.findById(id);
+        Optional<GaitSessionEntity> sessionOpt = sessionRepository.findByIdForUpdate(id);
         if (sessionOpt.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
@@ -174,14 +197,38 @@ public class SessionController {
         if (session.getCustomer() != null && isCustomerAccessDenied(session.getCustomer().getId())) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-        session.setStatus("COMPLETED");
-        session.setEndTime(LocalDateTime.now());
+        if (!"COMPLETED".equals(session.getStatus())) {
+            session.setStatus("COMPLETED");
+            session.setEndTime(LocalDateTime.now());
+        }
+        boolean hasHeldSteps = stepQueue != null && stepQueue.hasHeldSteps(id);
+        if (hasHeldSteps) {
+            session.setAnalysisStatus("PROCESSING");
+        }
         GaitSessionEntity saved = sessionRepository.save(session);
         GaitSessionDto dto = toDto(saved);
-        if (cacheService != null) {
-            cacheService.cacheSession(dto);
-        }
+        afterCommit(() -> {
+            if (cacheService != null) {
+                cacheService.evictSession(id);
+            }
+            if (hasHeldSteps) {
+                stepQueue.markDue(id);
+            }
+        });
         return ResponseEntity.ok(dto);
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     // 4. List all sessions of a Customer

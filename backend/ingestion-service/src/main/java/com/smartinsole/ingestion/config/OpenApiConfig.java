@@ -14,6 +14,6 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("Smart Insole - Sensor Ingestion API")
                         .version("1.0.0")
-                        .description("API Documentation for FSR Pressure Streaming, 16-Byte BLE Packet Decoding, and Gait Segmentation."));
+                        .description("API Documentation for FSR Pressure Streaming, 20-Byte BLE Packet Decoding, and Gait Segmentation."));
     }
 }

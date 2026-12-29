@@ -24,13 +24,14 @@ public class GaitSessionDto implements Serializable {
     private int stepCount;
     private String status;       // "RECORDING", "COMPLETED", "PAUSED"
     private String notes;
+    private String dataSource;   // "SIMULATED" (web scan button), "DEVICE" (real sensor), null when unknown
     private LocalDateTime startTime;
     private LocalDateTime endTime;
     private LocalDateTime createdAt;
 
     // Subject-level Aggregated Strategy 1-3-1-1 ML Diagnosis & 7 CAD Parameters
     private String sensorLayout;
-    private String analysisStatus; // ANALYZED | PENDING | NO_VALID_STEPS | SKIPPED_LEFT
+    private String analysisStatus; // ANALYZED | PENDING | PROCESSING | NO_VALID_STEPS | SKIPPED_LEFT | FAILED
     private Integer validStepCount;
     private Integer archClass; // 0 = High Arch, 1 = Normal Arch, 2 = Flat Foot
     private String archLabel;

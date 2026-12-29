@@ -2,10 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
-import {
-  verificationStore,
-  getSensorShortCode,
-} from '../../api/verificationStore';
+import { paymentApi } from '../../api/paymentApi';
+import { sessionApi } from '../../api/sessionApi';
+import { getSensorShortCode } from '../../api/verificationStore';
 import { CustomerModal } from './CustomerModal';
 import {
   Search,
@@ -20,109 +19,40 @@ import {
   Plus,
 } from 'lucide-react';
 
-const SAMPLE_PATIENTS = [
-  {
-    id: 'CUST-8801',
-    fullName: 'Lê Hoàng Nam',
-    phoneNumber: '0903 124 567',
-    email: 'nam.le@example.com',
-    age: 28,
-    gender: 'male',
-    shoeSizeEu: 42.0,
-    weightKg: 74.0,
-    heightCm: 175.0,
-    address: 'Q. Cầu Giấy, Hà Nội',
-    medicalNotes: 'Bàn chân bẹt độ II (Flexible Flatfoot); Đau vòm gan chân sau khi chạy bộ.',
-    createdAt: '2026-10-24T08:30:00',
-  },
-  {
-    id: 'CUST-8802',
-    fullName: 'Trần Thị Thu Hà',
-    phoneNumber: '0988 765 432',
-    email: 'thuha.tran@example.com',
-    age: 45,
-    gender: 'female',
-    shoeSizeEu: 37.5,
-    weightKg: 58.0,
-    heightCm: 160.0,
-    address: 'Q. Đống Đa, Hà Nội',
-    medicalNotes: 'Viêm cân gan chân mạn tính (Plantar Fasciitis); Gai gót chân trái.',
-    createdAt: '2026-10-25T10:15:00',
-  },
-  {
-    id: 'CUST-8803',
-    fullName: 'Nguyễn Văn Minh',
-    phoneNumber: '0912 345 890',
-    email: 'minh.nguyen@example.com',
-    age: 62,
-    gender: 'male',
-    shoeSizeEu: 41.0,
-    weightKg: 78.0,
-    heightCm: 168.0,
-    address: 'Q. Hải Châu, Đà Nẵng',
-    medicalNotes: 'Bàn chân đái tháo đường Type 2; Áp lực gót chân tăng cao.',
-    createdAt: '2026-10-26T14:00:00',
-  },
-  {
-    id: 'CUST-8804',
-    fullName: 'Phạm Quỳnh Anh',
-    phoneNumber: '0977 112 233',
-    email: 'quynhanh.p@example.com',
-    age: 21,
-    gender: 'female',
-    shoeSizeEu: 36.5,
-    weightKg: 49.0,
-    heightCm: 158.0,
-    address: 'Q. 1, TP. Hồ Chí Minh',
-    medicalNotes: 'Lệch gót ngoài (Overpronation); Mỏi cổ chân khi đứng lâu.',
-    createdAt: '2026-10-27T09:45:00',
-  },
-];
-
 export const CustomerList = () => {
   const navigate = useNavigate();
   const { isClinician } = useAuth();
 
   const [customers, setCustomers] = useState([]);
-  const [sensors, setSensors] = useState(() => verificationStore.getSensors());
-  const [tickets, setTickets] = useState(() => verificationStore.getTickets());
+  // null = could not be loaded from the server
+  const [devices, setDevices] = useState([]);
+  const [allSessions, setAllSessions] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [customerToEdit, setCustomerToEdit] = useState(null);
   const [deleteError, setDeleteError] = useState('');
   const [patientToDelete, setPatientToDelete] = useState(null);
-  const [newlyIssuedBanner, setNewlyIssuedBanner] = useState(null);
+  const [newCustomerBanner, setNewCustomerBanner] = useState(null);
 
-  const refreshVerificationData = useCallback(() => {
-    setSensors(verificationStore.getSensors());
-    setTickets(verificationStore.getTickets());
+  const refreshDevicesAndSessions = useCallback(async () => {
+    const [deviceResult, sessionResult] = await Promise.allSettled([
+      paymentApi.getIssuedDevices(),
+      sessionApi.getAllSessions(),
+    ]);
+    setDevices(deviceResult.status === 'fulfilled' ? deviceResult.value : null);
+    setAllSessions(sessionResult.status === 'fulfilled' ? sessionResult.value : null);
   }, []);
 
   const fetchCustomers = useCallback(async (keyword = '') => {
     setLoading(true);
     try {
-      const data = await customerApi.getCustomers(keyword);
-      if (Array.isArray(data) && data.length > 0) {
-        setCustomers(data);
-      } else if (!keyword) {
-        setCustomers(SAMPLE_PATIENTS);
-      } else {
-        setCustomers([]);
-      }
+      setCustomers(await customerApi.getCustomers(keyword));
+      setLoadError('');
     } catch {
-      if (keyword) {
-        const filtered = SAMPLE_PATIENTS.filter(
-          (p) =>
-            p.fullName.toLowerCase().includes(keyword.toLowerCase()) ||
-            p.phoneNumber.includes(keyword) ||
-            (p.email && p.email.toLowerCase().includes(keyword.toLowerCase())) ||
-            (p.medicalNotes && p.medicalNotes.toLowerCase().includes(keyword.toLowerCase()))
-        );
-        setCustomers(filtered);
-      } else {
-        setCustomers(SAMPLE_PATIENTS);
-      }
+      setCustomers([]);
+      setLoadError('Không tải được danh sách khách hàng từ máy chủ. Vui lòng thử lại sau.');
     } finally {
       setLoading(false);
     }
@@ -130,10 +60,13 @@ export const CustomerList = () => {
 
   useEffect(() => {
     fetchCustomers(search);
-    refreshVerificationData();
-  }, [fetchCustomers, search, refreshVerificationData]);
+  }, [fetchCustomers, search]);
 
-  const handleSaved = (savedCustomer, sensorRecord, issuedTickets = []) => {
+  useEffect(() => {
+    refreshDevicesAndSessions();
+  }, [refreshDevicesAndSessions]);
+
+  const handleSaved = (savedCustomer, { devices: newDevices, deviceErrors }) => {
     setCustomers((prev) => {
       const index = prev.findIndex((c) => c.id === savedCustomer.id);
       if (index >= 0) {
@@ -143,12 +76,13 @@ export const CustomerList = () => {
       }
       return [savedCustomer, ...prev];
     });
-    refreshVerificationData();
-    if (issuedTickets.length > 0) {
-      setNewlyIssuedBanner({
+    refreshDevicesAndSessions();
+    if (!customerToEdit || newDevices.length > 0 || deviceErrors.length > 0) {
+      setNewCustomerBanner({
         customerName: savedCustomer.fullName,
-        sensorCode: sensorRecord?.sensorCode,
-        count: issuedTickets.length,
+        created: !customerToEdit,
+        sensorCodes: newDevices.map((d) => d.sensorCode),
+        deviceErrors,
       });
     }
   };
@@ -167,36 +101,18 @@ export const CustomerList = () => {
     const { id } = patientToDelete;
     try {
       await customerApi.deleteCustomer(id);
-    } catch {
-      // Offline fallback
+      setCustomers((prev) => prev.filter((c) => c.id !== id));
+    } catch (error) {
+      setDeleteError(
+        error?.response?.data?.message || 'Máy chủ chưa xóa được hồ sơ này. Vui lòng thử lại sau.'
+      );
+      setTimeout(() => setDeleteError(''), 6000);
     }
-    setCustomers((prev) => prev.filter((c) => c.id !== id));
     setPatientToDelete(null);
   };
 
-  const getSensorsForCustomer = (customerId, idx) => {
-    const found = sensors.filter((s) => s.customerId === customerId);
-    if (found.length > 0) return found;
-    return [
-      {
-        id: `SENS-FALLBACK-${idx}`,
-        sensorCode: `SN-INS-2026-880${idx + 1}`,
-        shortCode: `880${idx + 1}`,
-        deviceMac: 'E4:65:B8:1A:2B:3C',
-        status: 'ACTIVE',
-      },
-    ];
-  };
-
-  const getTicketStatsForCustomer = (customerId) => {
-    const custTickets = tickets.filter((t) => t.customerId === customerId);
-    const available = custTickets.filter((t) => t.status === 'ISSUED').length;
-    const consumed = custTickets.filter((t) => t.status === 'CONSUMED').length;
-    return { available, consumed };
-  };
-
-  const totalSensors = sensors.length;
-  const totalConsumedTickets = tickets.filter((t) => t.status === 'CONSUMED').length;
+  const totalDevices = devices ? devices.length : '--';
+  const completedSessions = allSessions?.filter((s) => s.status === 'COMPLETED');
 
   return (
     <div className="space-y-5">
@@ -208,11 +124,11 @@ export const CustomerList = () => {
               Quản Lý Người Mua & Thiết Bị Cảm Biến
             </h1>
             <span className="text-xs font-mono font-bold px-2.5 py-0.5 bg-teal-50 text-teal-800 border border-teal-200 rounded-full tabular-nums">
-              {customers.length} Khách hàng • {totalSensors} Thiết bị
+              {customers.length} Khách hàng • {totalDevices} Thiết bị
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Quản lý hồ sơ cơ sinh học, mã thiết bị (<span className="font-mono font-semibold text-teal-700">#XXXX</span>) và lịch sử phiên đo không giới hạn của từng khách hàng
+            Quản lý hồ sơ cơ sinh học, mã thiết bị (<span className="font-mono font-semibold text-teal-700">#XXXX</span>) và lịch sử phiên đo của từng khách hàng
           </p>
         </div>
 
@@ -240,8 +156,8 @@ export const CustomerList = () => {
         </div>
       </div>
 
-      {/* Newly Credited Wallet Callout Banner */}
-      {newlyIssuedBanner && (
+      {/* New Customer Callout Banner */}
+      {newCustomerBanner && (
         <div
           role="status"
           aria-live="polite"
@@ -250,17 +166,27 @@ export const CustomerList = () => {
           <div className="space-y-0.5">
             <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-emerald-800">
               <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
-              <span>Đã Cộng Lượt Quét Vào Ví Chung Của Khách Hàng</span>
+              <span>{newCustomerBanner.created ? 'Đã Tạo Hồ Sơ' : 'Đã Lưu Hồ Sơ'}</span>
             </div>
             <div className="text-sm font-bold text-slate-900">
-              Khách hàng: <span className="text-teal-700">{newlyIssuedBanner.customerName}</span> • Đã cộng:{' '}
-              <span className="text-emerald-700">+{newlyIssuedBanner.count} lần quét</span>
+              Khách hàng: <span className="text-teal-700">{newCustomerBanner.customerName}</span>
+              {newCustomerBanner.sensorCodes.length > 0 && (
+                <>
+                  {' '}• Thiết bị:{' '}
+                  <span className="text-emerald-700">{newCustomerBanner.sensorCodes.join(', ')}</span>
+                </>
+              )}
             </div>
+            {newCustomerBanner.deviceErrors.map((message) => (
+              <div key={message} role="alert" className="text-xs font-semibold text-rose-700">
+                Chưa gán được thiết bị: {message}
+              </div>
+            ))}
           </div>
 
           <button
             type="button"
-            onClick={() => setNewlyIssuedBanner(null)}
+            onClick={() => setNewCustomerBanner(null)}
             aria-label="Đóng thông báo"
             className="p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer self-end sm:self-center"
           >
@@ -270,14 +196,14 @@ export const CustomerList = () => {
       )}
 
       {/* Bento KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between">
           <div>
             <span className="text-xs font-bold text-slate-500 block">
               Thiết Bị Đã Cấp Cho Khách
             </span>
             <span className="text-2xl font-extrabold text-slate-900 font-mono tabular-nums mt-1 block">
-              {totalSensors}{' '}
+              {totalDevices}{' '}
               <span className="text-xs font-sans font-semibold text-teal-700">thiết bị</span>
             </span>
           </div>
@@ -289,25 +215,10 @@ export const CustomerList = () => {
         <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between">
           <div>
             <span className="text-xs font-bold text-slate-500 block">
-              Quyền Quét Trên Thiết Bị
-            </span>
-            <span className="text-xl font-extrabold text-emerald-700 mt-1 block">
-              Không giới hạn{' '}
-              <span className="text-xs font-sans font-semibold text-slate-500">trọn đời</span>
-            </span>
-          </div>
-          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
-            <KeyRound className="w-5 h-5" aria-hidden="true" />
-          </div>
-        </div>
-
-        <div className="glass-card bento-animate p-5 rounded-2xl flex items-center justify-between">
-          <div>
-            <span className="text-xs font-bold text-slate-500 block">
               Phiên Đo Đã Ghi Nhận
             </span>
             <span className="text-2xl font-extrabold text-sky-700 font-mono tabular-nums mt-1 block">
-              {totalConsumedTickets}{' '}
+              {completedSessions ? completedSessions.length : '--'}{' '}
               <span className="text-xs font-sans font-semibold text-slate-500">phiên hoàn tất</span>
             </span>
           </div>
@@ -355,7 +266,7 @@ export const CustomerList = () => {
         </div>
 
         <div className="text-xs text-slate-500">
-          Khách hàng sau khi mua hoặc kích hoạt thiết bị bằng mã Serial có thể hiệu chuẩn và quét bàn chân (Trái / Phải) không giới hạn.
+          Khách hàng sau khi mua hoặc kích hoạt thiết bị bằng mã Serial có thể hiệu chuẩn và quét bàn chân (Trái / Phải).
         </div>
       </div>
 
@@ -367,7 +278,7 @@ export const CustomerList = () => {
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
                 <th scope="col" className="py-4 px-4">Người Mua Hàng</th>
                 <th scope="col" className="py-4 px-4">Thiết Bị Đã Cấp (Mã Rút Gọn)</th>
-                <th scope="col" className="py-4 px-4">Trạng Thái Quét</th>
+                <th scope="col" className="py-4 px-4">Phiên Đã Đo</th>
                 <th scope="col" className="py-4 px-4">Cỡ Giày & Thể Trạng</th>
                 <th scope="col" className="py-4 px-4">Ghi Chú Bàn Chân</th>
                 <th scope="col" className="py-4 px-4 text-right">Thao Tác</th>
@@ -389,14 +300,14 @@ export const CustomerList = () => {
                 <tr>
                   <td colSpan="6" className="py-10 text-center text-slate-500">
                     <p className="font-semibold text-sm text-slate-800">
-                      Không tìm thấy khách hàng phù hợp.
+                      {loadError || 'Không tìm thấy khách hàng phù hợp.'}
                     </p>
                   </td>
                 </tr>
               ) : (
-                customers.map((c, idx) => {
-                  const custSensors = getSensorsForCustomer(c.id, idx);
-                  const ticketStats = getTicketStatsForCustomer(c.id);
+                customers.map((c) => {
+                  const custDevices = devices?.filter((d) => d.customerId === c.id);
+                  const sessionCount = completedSessions?.filter((s) => s.customerId === c.id).length;
 
                   return (
                     <tr key={c.id} className="hover:bg-teal-50/40 transition">
@@ -417,7 +328,9 @@ export const CustomerList = () => {
                       {/* Bound Sensor Code(s) */}
                       <td className="py-4 px-4">
                         <div className="flex flex-wrap gap-1.5">
-                          {custSensors.map((s) => {
+                          {!custDevices && <span className="text-slate-500">Không tải được</span>}
+                          {custDevices?.length === 0 && <span className="text-slate-500">Chưa có thiết bị</span>}
+                          {custDevices?.map((s) => {
                             const shortId = s.shortCode || getSensorShortCode(s.sensorCode);
                             return (
                               <div
@@ -437,11 +350,8 @@ export const CustomerList = () => {
                       {/* Scan Status */}
                       <td className="py-4 px-4">
                         <div className="flex items-center flex-wrap gap-1.5">
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">
-                            Không giới hạn
-                          </span>
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
-                            Đã đo: {ticketStats.consumed} phiên
+                            Đã đo: {sessionCount ?? '--'} phiên
                           </span>
                         </div>
                       </td>
@@ -469,7 +379,7 @@ export const CustomerList = () => {
                             onClick={() => navigate(`/patients/${c.id}`)}
                             aria-label={`Xem chi tiết ${c.fullName}`}
                             className="p-2 text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition cursor-pointer min-h-[36px] min-w-[36px] inline-flex items-center justify-center"
-                            title="Xem chi tiết thiết bị & ví lượt quét"
+                            title="Xem chi tiết thiết bị & phiên đo"
                           >
                             <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>

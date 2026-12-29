@@ -37,6 +37,12 @@ export const sessionApi = {
     return response.data;
   },
 
+  // Raw 50 Hz signal of one footstep: { samples: { t, p0..p5 } }
+  getFootstepSamples: async (sessionId, footstepId) => {
+    const response = await axiosClient.get(`/sessions/${sessionId}/footsteps/${footstepId}/samples`);
+    return response.data;
+  },
+
   // Get footstep measurements for a session
   getFootsteps: async (sessionId) => {
     const response = await axiosClient.get(`/sessions/${sessionId}/footsteps`);

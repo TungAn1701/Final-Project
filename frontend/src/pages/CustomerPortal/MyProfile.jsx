@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
-import { sessionApi } from '../../api/sessionApi';
+import { scanHistory } from '../../api/scanHistory';
 import { paymentApi } from '../../api/paymentApi';
 import {
   verificationStore,
@@ -11,6 +11,7 @@ import {
 import { ORDERED_SENSORS_1311 } from '../../constants/sensorLayout1311';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import { ThermalFootMap } from '../../components/Biomechanical/ThermalFootMap';
+import { ScanHistoryList } from '../../components/CustomerPortal/ScanHistoryList';
 import { InsolePromoCard } from '../../components/CustomerPortal/InsolePromoCard';
 import { FootSelfCheckCard } from '../../components/CustomerPortal/FootSelfCheckCard';
 import {
@@ -19,14 +20,11 @@ import {
   Activity,
   Footprints,
   Eye,
-  History,
   ArrowRight,
   Sliders,
   KeyRound,
-  Scale,
   X,
   AlertCircle,
-  Infinity as InfinityIcon,
 } from 'lucide-react';
 
 const INLINE_SENSOR_POINTS = ORDERED_SENSORS_1311.map((s) => ({
@@ -52,13 +50,9 @@ export const MyProfile = () => {
   const [mySensors, setMySensors] = useState(() =>
     verificationStore.getSensorsByCustomerId(customerId)
   );
-  const [myTickets, setMyTickets] = useState(() =>
-    verificationStore.getTicketsByCustomer(customerId)
-  );
-  const [activeResultTicket, setActiveResultTicket] = useState(() => {
-    const tickets = verificationStore.getTicketsByCustomer(customerId);
-    return tickets.find((t) => t.status === 'CONSUMED' && t.resultSummary) || null;
-  });
+  // Scans stored on the server, newest first; null = could not be loaded
+  const [scans, setScans] = useState([]);
+  const [activeScan, setActiveScan] = useState(null);
   const [statusBanner, setStatusBanner] = useState(null);
 
   // Biometric Profile Edit Modal
@@ -85,13 +79,7 @@ export const MyProfile = () => {
 
   const refreshLocalData = useCallback(() => {
     const sensors = verificationStore.getSensorsByCustomerId(customerId);
-    const tickets = verificationStore.getTicketsByCustomer(customerId);
     setMySensors(sensors);
-    setMyTickets(tickets);
-    const latestConsumed = tickets.find((t) => t.status === 'CONSUMED' && t.resultSummary);
-    if (latestConsumed) {
-      setActiveResultTicket((prev) => prev || latestConsumed);
-    }
   }, [customerId]);
 
   useEffect(() => {
@@ -125,40 +113,19 @@ export const MyProfile = () => {
         // Offline fallback
       });
 
-    // Online-first: load real PostgreSQL sessions (including ESP32 BLE & WebSocket ML-analyzed sessions)
-    sessionApi
-      .getCustomerSessions(customerId)
-      .then(async (dbSessions) => {
-        if (!mounted || !Array.isArray(dbSessions) || dbSessions.length === 0) return;
-        const mapped = await Promise.all(
-          dbSessions.slice(0, 12).map(async (sess) => {
-            let steps = [];
-            try {
-              steps = await sessionApi.getFootsteps(sess.id);
-            } catch {
-              steps = [];
-            }
-            return verificationStore.mapBackendSessionToTicket(
-              sess,
-              steps,
-              user?.displayName || user?.username || 'Khách hàng'
-            );
-          })
-        );
-        const validDb = mapped.filter(Boolean);
-        if (mounted && validDb.length > 0) {
-          const localTickets = verificationStore.getTicketsByCustomer(customerId);
-          const dbIds = new Set(validDb.map((t) => t.sessionId));
-          const merged = [
-            ...validDb,
-            ...localTickets.filter((t) => !t.sessionId || !dbIds.has(t.sessionId)),
-          ];
-          setMyTickets(merged);
-          setActiveResultTicket(validDb[0]);
+    scanHistory
+      .listForCustomer(customerId)
+      .then(async (list) => {
+        if (!mounted) return;
+        setScans(list);
+        const latest = list.find((scan) => scan.resultSummary.steps > 0);
+        if (latest) {
+          const record = await scanHistory.withFootsteps(latest);
+          if (mounted) setActiveScan(record);
         }
       })
       .catch(() => {
-        // Offline fallback keeps verificationStore tickets
+        if (mounted) setScans(null);
       });
 
     return () => {
@@ -181,7 +148,6 @@ export const MyProfile = () => {
     medicalNotes: customerData?.medicalNotes || '',
   };
 
-  const consumedScans = myTickets.filter((t) => t.status === 'CONSUMED');
 
   const openEditProfileModal = () => {
     setEditWeightKg(String(profile.weightKg));
@@ -288,96 +254,35 @@ export const MyProfile = () => {
     setIsActivateModalOpen(false);
     setStatusBanner({
       type: 'success',
-      message: `${localRes.message} Bạn có thể vào Trạm Quét để hiệu chuẩn và đo không giới hạn ngay.`,
+      message: `${localRes.message} Bạn có thể vào Trạm Quét để hiệu chuẩn và đo ngay.`,
     });
   };
 
-  const handleOpenHeatmapForScan = (ticket, scanNumberLabel = '') => {
-    const summary = ticket?.resultSummary;
-    const rightP = summary?.rightPressures || summary?.pressures;
-    const leftP = summary?.leftPressures;
-    const devShort = getSensorShortCode(ticket?.sensorCode || primarySensor?.sensorCode);
-    setActiveHeatmapSession({
-      id: `${scanNumberLabel || 'Kết quả đo 1-3-1-1'} • Thiết bị #${devShort}`,
-      symmetryPct: summary?.symmetryPct ?? null,
-      archClass: summary?.archClass ?? null,
-      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-      probHighArch: summary?.probHighArch ?? null,
-      probNormalArch: summary?.probNormalArch ?? null,
-      probFlatFoot: summary?.probFlatFoot ?? null,
-      flatFootScreening: summary?.flatFootScreening ?? null,
-      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-    });
-    const steps = [];
-    const scannedSide = summary?.scanMode === 'left' ? 'left' : 'right';
-    if (scannedSide === 'left' && leftP) {
-      steps.push({
-        durationMs: 635,
-        footSide: 'left',
-        peakPressureP0: leftP.p0,
-        peakPressureP1: leftP.p1,
-        peakPressureP2: leftP.p2,
-        peakPressureP3: leftP.p3,
-        peakPressureP4: leftP.p4,
-        peakPressureP5: leftP.p5,
-      });
-    } else if (rightP) {
-      steps.push({
-        durationMs: 640,
-        footSide: 'right',
-        peakPressureP0: rightP.p0,
-        peakPressureP1: rightP.p1,
-        peakPressureP2: rightP.p2,
-        peakPressureP3: rightP.p3,
-        peakPressureP4: rightP.p4,
-        peakPressureP5: rightP.p5,
-        archClass: summary?.archClass ?? null,
-        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-        probHighArch: summary?.probHighArch ?? null,
-        probNormalArch: summary?.probNormalArch ?? null,
-        probFlatFoot: summary?.probFlatFoot ?? null,
-        flatFootScreening: summary?.flatFootScreening ?? null,
-        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-      });
+  const handleOpenHeatmapForScan = async (scan) => {
+    let record = scan;
+    try {
+      record = await scanHistory.withFootsteps(scan);
+    } catch {
+      setStatusBanner({ type: 'error', message: 'Không tải được dữ liệu của lần đo này. Vui lòng thử lại.' });
+      return;
     }
-    setActiveFootsteps(steps);
+    setActiveHeatmapSession({ ...record.session, title: `${record.id} • ${record.deviceName}` });
+    setActiveFootsteps(record.footsteps);
     setIsHeatmapOpen(true);
   };
 
-  const currentResult = activeResultTicket?.resultSummary || {
-    sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
-    scanMode: 'right',
-    archClass: 2,
-    archIndex: 0.304,
-    archIndexPredicted: 0.304,
-    leftArchIndex: null,
-    rightArchIndex: 0.304,
-    symmetryPct: null,
-    archType: 'Bàn chân bẹt (Pes Planus)',
-    archSupportMm: 18.3,
-    tpuHardness: 'Shore 69.6A (Vòm)',
-    heelCup: 'Chén gót 13.2 mm',
-    cadInsoleSpec: {
-      archHeightMm: 18.3,
-      heelWedgeDeg: 5.46,
-      heelCupDepthMm: 13.24,
-      metaDomeMm: 0.07,
-      shoreArchA: 69.6,
-      shoreHeelA: 49.7,
-      shoreForeA: 41.9,
-    },
-    peakKpa: 168.5,
-    steps: 3,
-    pressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
-    leftPressures: { p0: 162.0, p1: 91.0, p2: 19.5, p3: 20.1, p4: 18.8, p5: 49.0 },
-    rightPressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
+  const handleSelectScan = async (scan) => {
+    try {
+      setActiveScan(await scanHistory.withFootsteps(scan));
+    } catch {
+      setStatusBanner({ type: 'error', message: 'Không tải được dữ liệu của lần đo này. Vui lòng thử lại.' });
+    }
   };
 
-  const activeFootSide = currentResult.scanMode === 'left' ? 'left' : 'right';
-  const activePressures =
-    activeFootSide === 'left'
-      ? currentResult.leftPressures || currentResult.pressures
-      : currentResult.rightPressures || currentResult.pressures;
+  const currentResult = activeScan?.resultSummary || null;
+  const hasResult = Boolean(currentResult);
+  const activeFootSide = currentResult?.footSide || 'right';
+  const activePressures = currentResult?.pressures || { p0: 0, p1: 0, p2: 0, p3: 0, p4: 0, p5: 0 };
 
   return (
     <div className="space-y-6">
@@ -426,15 +331,15 @@ export const MyProfile = () => {
           </button>
         </div>
 
-        {/* Right 5 Cols: Unlimited Scan Status & Device Activation */}
+        {/* Right 5 Cols: Device Count, Session Count & Device Activation */}
         <div className="lg:col-span-5 glass-card rounded-3xl p-6 flex flex-col justify-between bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/60 border-emerald-200">
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 block">
-                Chế Độ Đo &amp; Thiết Bị
+                Thiết Bị &amp; Phiên Đo
               </span>
               <span className="text-xs text-slate-500">
-                Mua thiết bị 1 lần • Quét thoải mái trọn đời
+                Thiết bị đã liên kết và số phiên đã đo
               </span>
             </div>
             <button
@@ -452,16 +357,16 @@ export const MyProfile = () => {
 
           <div className="grid grid-cols-2 gap-3 mt-4">
             <div className="p-3.5 rounded-2xl bg-white border border-emerald-200 shadow-2xs">
-              <span className="text-xs text-slate-500 block">Quyền quét</span>
-              <span className="text-lg sm:text-xl font-extrabold text-emerald-700 flex items-center space-x-1.5 mt-0.5">
-                <InfinityIcon className="w-5 h-5" aria-hidden="true" />
-                <span>Không giới hạn</span>
+              <span className="text-xs text-slate-500 block">Đã liên kết</span>
+              <span className="text-2xl sm:text-3xl font-extrabold text-emerald-700 font-mono tabular-nums">
+                {mySensors.length}{' '}
+                <span className="text-xs font-sans font-semibold text-slate-600">thiết bị</span>
               </span>
             </div>
             <div className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
               <span className="text-xs text-slate-500 block">Đã thực hiện</span>
               <span className="text-2xl sm:text-3xl font-extrabold text-sky-700 font-mono tabular-nums">
-                {consumedScans.length}{' '}
+                {scans ? scans.length : '--'}{' '}
                 <span className="text-xs font-sans font-semibold text-slate-600">phiên</span>
               </span>
             </div>
@@ -492,7 +397,7 @@ export const MyProfile = () => {
       {/* BENTO ROW 2: EXTRACTED PARAMETERS & OWNED DEVICES (LEFT 7 COLS) + DUAL-FOOT MAP (RIGHT 5 COLS) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-7 glass-card rounded-3xl p-6 flex flex-col justify-between space-y-5">
-          {consumedScans.length > 0 ? (
+          {hasResult ? (
             <div>
               <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
                 <div className="flex items-center space-x-2.5">
@@ -503,19 +408,11 @@ export const MyProfile = () => {
                     </h3>
                     <p className="text-xs text-slate-500">
                       {primarySensor
-                        ? `Phân tích từ Thiết bị #${getSensorShortCode(
-                            activeResultTicket?.sensorCode || primarySensor?.sensorCode
-                          )}`
+                        ? `Phân tích từ ${activeScan.deviceName}`
                         : 'Tài khoản chưa liên kết thiết bị cảm biến'}
                     </p>
                   </div>
                 </div>
-                {currentResult.symmetryPct != null && (
-                  <span className="inline-flex items-center space-x-1 px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-extrabold font-mono">
-                    <Scale className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Đối xứng {currentResult.symmetryPct}%</span>
-                  </span>
-                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs mt-4">
@@ -525,13 +422,8 @@ export const MyProfile = () => {
                   </span>
                   <div className="flex items-baseline space-x-2">
                     <span className="text-2xl font-extrabold text-teal-950 font-mono tabular-nums">
-                      {currentResult.archIndex}
+                      {currentResult.archIndex ?? '--'}
                     </span>
-                    {currentResult.leftArchIndex != null && currentResult.rightArchIndex != null && (
-                      <span className="text-[11px] font-mono text-teal-700 font-semibold">
-                        (Trái {currentResult.leftArchIndex} • Phải {currentResult.rightArchIndex})
-                      </span>
-                    )}
                   </div>
                   <span className="block text-xs font-bold text-teal-700 mt-1">
                     {currentResult.archType}
@@ -543,7 +435,7 @@ export const MyProfile = () => {
                     Độ Cao Đệm Nâng Vòm Đề Xuất
                   </span>
                   <span className="text-2xl font-extrabold text-sky-800 font-mono tabular-nums">
-                    {currentResult.archSupportMm} mm
+                    {currentResult.archSupportMm ?? '--'} mm
                   </span>
                   <p className="text-[11px] text-slate-600 mt-1">
                     Hỗ trợ nâng vòm trong &amp; giữ thẳng trục cổ chân
@@ -555,7 +447,7 @@ export const MyProfile = () => {
                     Độ Cứng Đệm Lót Giày
                   </span>
                   <span className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
-                    {currentResult.tpuHardness}
+                    {currentResult.tpuHardness ?? '--'}
                   </span>
                   <p className="text-[11px] text-slate-600 mt-1">
                     Hiệu chỉnh theo cân nặng {profile.weightKg} kg &amp; cỡ EU {profile.shoeSizeEu}
@@ -567,10 +459,10 @@ export const MyProfile = () => {
                     Đệm Giảm Chấn Gót Chân
                   </span>
                   <span className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
-                    {currentResult.heelCup}
+                    {currentResult.heelCup ?? '--'}
                   </span>
                   <p className="text-[11px] text-slate-600 mt-1">
-                    Áp lực đỉnh ghi nhận: {currentResult.peakKpa} kPa
+                    Áp lực đỉnh ghi nhận: {currentResult.peakKpa ?? '--'} kPa
                   </p>
                 </div>
               </div>
@@ -653,11 +545,9 @@ export const MyProfile = () => {
               </div>
               <button
                 type="button"
+                disabled={!hasResult}
                 onClick={() =>
-                  handleOpenHeatmapForScan(
-                    activeResultTicket || consumedScans[0],
-                    'Chi tiết bàn chân'
-                  )
+                  handleOpenHeatmapForScan(activeScan)
                 }
                 className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition cursor-pointer"
               >
@@ -669,7 +559,7 @@ export const MyProfile = () => {
             <div className="my-4 space-y-3">
               <div className="flex flex-col items-center">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
-                  {activeFootSide === 'left' ? 'Chân Trái' : 'Chân Phải'} • AI {currentResult.archIndex}
+                  {activeFootSide === 'left' ? 'Chân Trái' : 'Chân Phải'}{hasResult ? ` • Chỉ số vòm ${currentResult.archIndex ?? '--'}` : ' • Chưa có lần đo'}
                 </span>
                 <div className="w-44 h-68 p-2.5 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
                   <ThermalFootMap
@@ -699,7 +589,7 @@ export const MyProfile = () => {
                         <span className="text-slate-600 font-medium truncate">{pt.label}</span>
                       </div>
                       <span className="font-mono font-bold text-slate-900 shrink-0 ml-1 tabular-nums">
-                        {val} kPa
+                        {hasResult ? `${val} kPa` : '-- kPa'}
                       </span>
                     </div>
                   );
@@ -711,10 +601,10 @@ export const MyProfile = () => {
               <span>
                 Đo trên:{' '}
                 <strong className="text-teal-700 font-mono">
-                  Thiết bị #{getSensorShortCode(activeResultTicket?.sensorCode || primarySensor?.sensorCode)}
+                  {activeScan?.deviceName || `Thiết bị #${getSensorShortCode(primarySensor?.sensorCode)}`}
                 </strong>
               </span>
-              <span>{currentResult.steps} bước chân</span>
+              <span>{hasResult ? `${currentResult.steps} bước chân` : 'Chưa đo'}</span>
             </div>
           </div>
         ) : (
@@ -725,85 +615,12 @@ export const MyProfile = () => {
       </div>
 
       {/* BENTO ROW 3: CUSTOMER SCAN HISTORY */}
-      <div className="glass-card rounded-3xl overflow-hidden">
-        <div className="px-6 py-4 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center space-x-2">
-            <History className="w-4 h-4 text-teal-600" aria-hidden="true" />
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Lịch Sử Các Phiên Quét Của Bạn ({consumedScans.length} Phiên)
-            </h3>
-          </div>
-          <span className="text-xs text-slate-500">
-            Lưu trữ &amp; xem lại hoàn toàn miễn phí
-          </span>
-        </div>
-
-        <div className="divide-y divide-slate-200/70 text-xs">
-          {consumedScans.length === 0 ? (
-            <div className="p-8 text-center text-slate-500">
-              Chưa có phiên đo nào được ghi nhận. Hãy vào <strong>Quét cảm biến</strong> để thực hiện lần đo đầu tiên!
-            </div>
-          ) : (
-            consumedScans.map((t, index) => {
-              const isSelected = activeResultTicket?.id === t.id;
-              const scanNumber = consumedScans.length - index;
-              const devShort = getSensorShortCode(t.sensorCode);
-
-              return (
-                <div
-                  key={t.id}
-                  className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition ${
-                    isSelected ? 'bg-teal-50/50' : 'hover:bg-slate-50/80'
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center flex-wrap gap-2">
-                      <span className="font-extrabold text-slate-900 text-sm">
-                        Phiên đo #{scanNumber}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-mono text-[11px] font-bold">
-                        Thiết bị #{devShort}
-                      </span>
-                      {t.resultSummary?.symmetryPct != null && (
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[11px] font-bold">
-                          Đối xứng {t.resultSummary.symmetryPct}%
-                        </span>
-                      )}
-                      <span className="text-[11px] text-slate-500">
-                        {t.consumedAt ? new Date(t.consumedAt).toLocaleString('vi-VN') : ''}
-                      </span>
-                    </div>
-                    <div className="font-semibold text-slate-800">
-                      {t.resultSummary?.archType} • Nâng vòm:{' '}
-                      <span className="text-teal-700 font-mono font-bold">
-                        {t.resultSummary?.archSupportMm}mm
-                      </span>{' '}
-                      • <span className="font-mono text-sky-800">{t.resultSummary?.tpuHardness}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center space-x-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveResultTicket(t)}
-                      className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs transition cursor-pointer min-h-[38px]"
-                    >
-                      Xem thông số
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenHeatmapForScan(t, `Phiên đo #${scanNumber}`)}
-                      className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs transition cursor-pointer min-h-[38px]"
-                    >
-                      Bản đồ 2D
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+      <ScanHistoryList
+        scans={scans}
+        selectedId={activeScan?.id}
+        onSelect={handleSelectScan}
+        onOpen={handleOpenHeatmapForScan}
+      />
 
       {/* BIOMETRIC PROFILE EDIT MODAL */}
       {isEditProfileOpen && (

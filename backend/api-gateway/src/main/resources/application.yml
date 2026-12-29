@@ -104,12 +104,12 @@ springdoc:
         url: /v3/api-docs
 
 jwt:
-  secret: "${JWT_SECRET:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}"
+  secret: "${JWT_SECRET}"
   expirationMs: 86400000 # 24 hours
 
 internal:
   service:
-    key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
+    key: "${INTERNAL_SERVICE_KEY}"
 
 management:
   endpoints:

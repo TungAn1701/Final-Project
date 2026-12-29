@@ -78,7 +78,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
     },
     NORMAL: {
       title: 'Bàn Chân Bình Thường (Normal Arch • 1-3-1-1)',
-      badge: 'Cân bằng chuẩn y khoa',
+      badge: 'Phân bố cân bằng',
       badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
       description:
         'Lực phân bổ hài hòa giữa gót (p0), khớp ngón cái MT1 (p1) và rìa ngoài (p5), đỉnh vòm (p3) chịu lực nhẹ giúp vòm đàn hồi tự nhiên.',
@@ -202,7 +202,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
               </h1>
 
               <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto lg:mx-0">
-                Hệ thống cảm biến màng mỏng thông minh kết hợp trí tuệ nhân tạo phân tích 6 vùng áp lực gan chân, phát hiện bàn chân bẹt hoặc lệch trục và xuất thông số đệm lót 3D chuẩn xác từng milimet.
+                Hệ thống cảm biến màng mỏng thông minh kết hợp trí tuệ nhân tạo phân tích áp lực tại 6 điểm theo sơ đồ 1-3-1-1, phân loại dạng vòm chân (bẹt, bình thường, cao) và gợi ý 7 thông số thiết kế lót giày.
               </p>
 
               {/* CTAs */}
@@ -237,15 +237,15 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
                 </div>
                 <div>
                   <span className="text-xl sm:text-2xl font-black text-teal-700 block font-mono">
-                    Độ chuẩn xác cao
+                    1-3-1-1
                   </span>
-                  <span className="text-xs text-slate-500 font-medium">Thuật toán Arch Index</span>
+                  <span className="text-xs text-slate-500 font-medium">Sơ đồ 6 cảm biến, chân phải</span>
                 </div>
                 <div>
                   <span className="text-xl sm:text-2xl font-black text-slate-900 block font-mono">
-                    TPU / EVA
+                    7
                   </span>
-                  <span className="text-xs text-slate-500 font-medium">Tương thích in 3D y khoa</span>
+                  <span className="text-xs text-slate-500 font-medium">Thông số thiết kế lót giày</span>
                 </div>
               </div>
             </div>
@@ -262,7 +262,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
                     </span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[11px] font-bold border border-teal-200">
-                    Live Demo
+                    Dữ liệu mẫu
                   </span>
                 </div>
 
@@ -311,7 +311,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
               Phân Tích 3 Dạng Bàn Chân Thường Gặp
             </h2>
             <p className="text-slate-600 text-sm sm:text-base">
-              Bấm chọn từng dạng vòm chân bên dưới để xem mô phỏng phân bố trọng lực và giải pháp đế lót y khoa tương ứng.
+              Bấm chọn từng dạng vòm chân bên dưới để xem mô phỏng phân bố trọng lực và thông số lót giày gợi ý tương ứng.
             </p>
 
             {/* 3 Interactive Buttons */}
@@ -385,7 +385,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
                 </span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Được tính toán tự động qua tỷ lệ diện tích áp lực phần giữa so với toàn bộ bàn chân.
+                Mô hình học máy ước lượng từ tín hiệu của 6 cảm biến sơ đồ 1-3-1-1.
               </p>
             </div>
 
@@ -429,7 +429,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
             Quy Trình Khách Hàng
           </span>
           <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-            3 Bước Đo Lường & Sở Hữu Lót Giày 3D
+            3 Bước Đo & Nhận Thông Số Lót Giày
           </h2>
           <p className="text-slate-600 text-sm">
             Trải nghiệm tối giản, không cần cài đặt phức tạp, thiết bị tự động đồng bộ ngay trên trình duyệt.
@@ -457,7 +457,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 font-black text-lg flex items-center justify-center font-mono">
               02
             </div>
-            <h3 className="text-lg font-black text-slate-900">Đứng Lên Quét 5 Giây</h3>
+            <h3 className="text-lg font-black text-slate-900">Hiệu Chuẩn & Quét</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
               Đặt bàn chân lên cảm biến và bấm Quét trên giao diện web. Hệ thống thu thập áp lực đa điểm ở tần số 50Hz.
             </p>
@@ -472,9 +472,9 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
             <div className="w-12 h-12 rounded-2xl bg-sky-100 text-sky-800 font-black text-lg flex items-center justify-center font-mono">
               03
             </div>
-            <h3 className="text-lg font-black text-slate-900">Nhận Lót Giày In 3D</h3>
+            <h3 className="text-lg font-black text-slate-900">Nhận Thông Số Lót Giày</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Hồ sơ áp lực xuất thông số độ cao vòm chân và độ đàn hồi vật liệu, sẵn sàng đưa vào quy trình in 3D y khoa.
+              Hồ sơ áp lực xuất thông số độ cao vòm chân và độ đàn hồi vật liệu, làm đầu vào cho bước thiết kế và in 3D.
             </p>
             <div className="pt-2 text-xs font-bold text-sky-700 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -492,10 +492,10 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
               Công Nghệ Phần Cứng & AI
             </span>
             <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              Độ Chính Xác Chuẩn Y Khoa
+              Cảm Biến 1-3-1-1 & Mô Hình Học Máy
             </h2>
             <p className="text-slate-600 text-sm">
-              Kết hợp cảm biến FSR màng mỏng độ nhạy cao và vi điều khiển đồng bộ đám mây thời gian thực.
+              Kết quả phân tích chỉ để tham khảo, không thay thế chẩn đoán của bác sĩ.
             </p>
           </div>
 
@@ -505,10 +505,10 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
                 <Cpu className="w-6 h-6" />
               </div>
               <h3 className="text-xl font-black text-slate-900">
-                Màng Cảm Biến FSR Đa Điểm Siêu Mỏng
+                6 Cảm Biến FSR Theo Sơ Đồ 1-3-1-1
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Độ dày dưới 0.5mm, dải đo áp lực từ 10 kPa đến 500 kPa với độ tuyến tính cao, phản hồi tức thì từng bước đi mà không gây cộm chân.
+                2 cảm biến vuông 40×40 mm ở gót (p0) và khớp ngón cái (p1), 3 cảm biến tròn Ø18.4 mm tạo tam giác vòm (p2, p3, p4) và 1 cảm biến ở rìa ngoài (p5).
               </p>
             </div>
 
@@ -529,10 +529,10 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
                 <Layers className="w-6 h-6" />
               </div>
               <h3 className="text-xl font-black text-slate-900">
-                Tích Hợp Trực Tiếp Quy Trình In 3D
+                7 Thông Số Thiết Kế Lót Giày
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Tự động tính toán thông số STL/G-code cho máy in vật liệu TPU linh hoạt, biến dữ liệu quét thành sản phẩm thực tế chỉ sau vài giờ.
+                Gồm chiều cao nâng vòm, góc nêm gót, độ sâu chén gót, đệm chỏm ngón cái và độ cứng ở vòm, gót, mũi.
               </p>
             </div>
 

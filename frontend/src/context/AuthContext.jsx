@@ -16,7 +16,7 @@ export const DEMO_ACCOUNTS = [
     username: 'patient_le',
     role: ROLES.CUSTOMER,
     displayName: 'Lê Hoàng Nam (Khách hàng)',
-    department: 'Thiết bị: SN-INS-2026-8801 • Quét không giới hạn',
+    department: 'Thiết bị: SN-INS-2026-8801',
     customerId: 'CUST-8801',
   },
   {
@@ -190,27 +190,17 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('insole_user', JSON.stringify(userObj));
       return { success: true, user: userObj };
     } catch (err) {
-      // Offline fallback: create customer account smoothly if server is offline
-      if (!err.response || err.response.status >= 500) {
-        const mockToken = `offline-jwt-customer-${Date.now()}`;
-        const userObj = {
-          username: username.trim(),
-          role: ROLES.CUSTOMER,
-          displayName: cleanFullName || `Khách hàng: ${username.trim()}`,
-          department: 'Khách hàng mới (Chưa liên kết thiết bị)',
-          customerId: generatedCustId,
-        };
-        setToken(mockToken);
-        setUser(userObj);
-        localStorage.setItem('insole_access_token', mockToken);
-        localStorage.setItem('insole_user', JSON.stringify(userObj));
-        return { success: true, user: userObj };
-      }
       console.error('Lỗi đăng ký tài khoản khách hàng:', err);
       const serverMsg = err.response?.data?.message;
+      // Never report success here: the account does not exist until the server has saved it
+      const serverDown = !err.response || err.response.status >= 500;
       return {
         success: false,
-        error: serverMsg || 'Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin.',
+        error:
+          serverMsg ||
+          (serverDown
+            ? 'Máy chủ đang gặp sự cố nên đăng ký chưa hoàn tất. Vui lòng thử lại sau.'
+            : 'Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin.'),
       };
     } finally {
       setLoading(false);

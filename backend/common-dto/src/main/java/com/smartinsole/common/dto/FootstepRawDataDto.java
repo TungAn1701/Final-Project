@@ -18,6 +18,7 @@ import java.util.List;
 public class FootstepRawDataDto implements Serializable {
 
     private String sessionId;
+    private String stepUid; // unique per segmented step, lets customer-service ignore repeated deliveries
     private int stepId;
     private String footSide; // "left" or "right"
     private double samplingRateHz;

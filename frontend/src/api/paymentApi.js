@@ -24,30 +24,31 @@ export const paymentApi = {
     return response.data;
   },
 
-  createCreditOrder: async ({ customerId, packageId, gateway = 'MOMO' }) => {
-    const response = await axiosClient.post('/orders/credits', {
-      customerId,
-      packageId,
-      gateway,
-    });
-    return response.data;
-  },
-
   confirmSandboxPayment: async (orderCode) => {
     const response = await axiosClient.post(`/payments/${encodeURIComponent(orderCode)}/confirm-sandbox`);
     return response.data;
   },
 
-  getWalletSummary: async (customerId) => {
-    const response = await axiosClient.get(`/wallet/${encodeURIComponent(customerId)}`);
+  // Opens (or reopens) Stripe's payment page for an order
+  startStripeCheckout: async (orderCode) => {
+    const response = await axiosClient.post(`/payments/${encodeURIComponent(orderCode)}/stripe/checkout`);
     return response.data;
   },
 
-  consumeScanCredit: async (customerId, { sensorCode, sessionId }) => {
-    const response = await axiosClient.post(`/wallet/${encodeURIComponent(customerId)}/consume`, {
-      sensorCode,
-      sessionId,
-    });
+  // Asks the server to check with Stripe whether the order has been paid
+  verifyStripePayment: async (orderCode) => {
+    const response = await axiosClient.post(`/payments/${encodeURIComponent(orderCode)}/stripe/verify`);
+    return response.data;
+  },
+
+  // Staff only: devices of every customer
+  getIssuedDevices: async () => {
+    const response = await axiosClient.get('/orders/devices');
+    return response.data;
+  },
+
+  getWalletSummary: async (customerId) => {
+    const response = await axiosClient.get(`/wallet/${encodeURIComponent(customerId)}`);
     return response.data;
   },
 

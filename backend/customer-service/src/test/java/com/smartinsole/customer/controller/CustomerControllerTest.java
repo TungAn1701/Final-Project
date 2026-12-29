@@ -12,6 +12,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -132,6 +133,17 @@ class CustomerControllerTest {
         when(customerRepository.findById("c-unknown")).thenReturn(Optional.empty());
         ResponseEntity<CustomerDto> notFound = controller.updateCustomer("c-unknown", updateDto);
         assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("Body metrics outside the range ai-service accepts are rejected with 400")
+    void testRejectsImpossibleBodyMetrics() {
+        CustomerDto metres = CustomerDto.builder().heightCm(1.7).build();
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> controller.updateCustomer("c-up", metres));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertThrows(ResponseStatusException.class,
+                () -> controller.createCustomer(CustomerDto.builder().fullName("A").age(900).build()));
     }
 
     @Test

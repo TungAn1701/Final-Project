@@ -42,7 +42,7 @@ class UserAuthControllerTest {
     @DisplayName("Self-service customer registration creates CustomerEntity and BCrypt UserEntity")
     void testRegisterCustomerSuccess() {
         when(userRepository.existsByUsernameIgnoreCase("nguyen_an")).thenReturn(false);
-        when(customerRepository.findByPhoneNumber("0912345678")).thenReturn(Optional.empty());
+        when(userRepository.existsAccountByContact("0912345678")).thenReturn(false);
         when(customerRepository.save(any(CustomerEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(userRepository.save(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -90,6 +90,16 @@ class UserAuthControllerTest {
                 .password("StrongPass123")
                 .build();
         assertEquals(HttpStatus.CONFLICT, controller.registerCustomerAccount(duplicate).getStatusCode());
+
+        when(userRepository.existsAccountByContact("used@example.com")).thenReturn(true);
+        UserAuthController.RegisterCustomerRequest usedContact = UserAuthController.RegisterCustomerRequest.builder()
+                .fullName("Test User")
+                .username("new_user")
+                .contact("used@example.com")
+                .password("StrongPass123")
+                .build();
+        assertEquals(HttpStatus.CONFLICT, controller.registerCustomerAccount(usedContact).getStatusCode());
+        verify(customerRepository, never()).save(any());
     }
 
     @Test

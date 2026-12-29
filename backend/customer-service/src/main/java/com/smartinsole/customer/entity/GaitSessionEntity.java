@@ -43,12 +43,15 @@ public class GaitSessionEntity {
 
     private LocalDateTime endTime;
 
+    @Column(name = "data_source", length = 16)
+    private String dataSource; // "SIMULATED" (web scan button), "DEVICE" (real sensor), null when unknown
+
     // Subject-level Aggregated Strategy 1-3-1-1 ML Diagnosis & 7 CAD Specifications
     @Column(name = "sensor_layout", length = 48)
     private String sensorLayout;
 
     @Column(name = "analysis_status", length = 24)
-    private String analysisStatus; // ANALYZED | PENDING | NO_VALID_STEPS | SKIPPED_LEFT
+    private String analysisStatus; // ANALYZED | PENDING | PROCESSING | NO_VALID_STEPS | SKIPPED_LEFT | FAILED
 
     @Column(name = "valid_step_count")
     private Integer validStepCount;

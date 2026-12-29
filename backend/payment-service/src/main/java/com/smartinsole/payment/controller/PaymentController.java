@@ -2,6 +2,7 @@ package com.smartinsole.payment.controller;
 
 import com.smartinsole.payment.entity.OrderEntity;
 import com.smartinsole.payment.service.PaymentOrderService;
+import com.smartinsole.payment.service.StripeCheckoutClient;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -84,6 +85,15 @@ public class PaymentController {
         }
     }
 
+    /** All devices that belong to a customer, for the admin screens. */
+    @GetMapping("/api/v1/orders/devices")
+    public ResponseEntity<?> listIssuedDevices() {
+        if (!isStaff(SecurityContextHolder.getContext().getAuthentication())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Chỉ nhân viên được xem danh sách thiết bị."));
+        }
+        return ResponseEntity.ok(paymentOrderService.listIssuedDevices());
+    }
+
     @GetMapping("/api/v1/orders/{orderCode}")
     public ResponseEntity<?> getOrder(@PathVariable String orderCode) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
@@ -145,6 +155,48 @@ public class PaymentController {
         }
     }
 
+    /** Open (or reopen) Stripe's payment page for an order. */
+    @PostMapping("/api/v1/payments/{orderCode}/stripe/checkout")
+    public ResponseEntity<?> startStripeCheckout(@PathVariable String orderCode) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return stripeCall(() -> paymentOrderService.startStripeCheckout(orderCode, getOwnCustomerId(auth), isStaff(auth)));
+    }
+
+    /** Called when the buyer returns from Stripe: asks Stripe for the real payment state. */
+    @PostMapping("/api/v1/payments/{orderCode}/stripe/verify")
+    public ResponseEntity<?> verifyStripePayment(@PathVariable String orderCode) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return stripeCall(() -> paymentOrderService.verifyStripePayment(orderCode, getOwnCustomerId(auth), isStaff(auth)));
+    }
+
+    /**
+     * Stripe webhook endpoint — authenticated by the Stripe-Signature header over the raw body.
+     */
+    @PostMapping("/api/v1/payments/stripe/webhook")
+    public ResponseEntity<?> handleStripeWebhook(
+            @RequestBody String payload,
+            @RequestHeader(value = "Stripe-Signature", required = false) String signature
+    ) {
+        return stripeCall(() -> {
+            paymentOrderService.handleStripeWebhook(payload, signature);
+            return Map.of("received", true);
+        });
+    }
+
+    private ResponseEntity<?> stripeCall(java.util.function.Supplier<Object> call) {
+        try {
+            return ResponseEntity.ok(call.get());
+        } catch (SecurityException ex) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", ex.getMessage()));
+        } catch (NoSuchElementException ex) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", ex.getMessage()));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", ex.getMessage()));
+        } catch (StripeCheckoutClient.StripeUnavailableException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", ex.getMessage()));
+        }
+    }
+
     @GetMapping("/api/v1/wallet/{customerId}")
     public ResponseEntity<?> getWallet(@PathVariable String customerId) {
         try {
@@ -193,6 +245,19 @@ public class PaymentController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", ex.getMessage()));
         } catch (IllegalStateException ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/api/v1/orders/manufactured-devices")
+    public ResponseEntity<?> registerManufacturedDevices(@RequestBody Map<String, List<String>> body) {
+        if (!isStaff(SecurityContextHolder.getContext().getAuthentication())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Chỉ nhân viên được khai báo thiết bị."));
+        }
+        try {
+            return ResponseEntity.status(HttpStatus.CREATED)
+                    .body(Map.of("added", paymentOrderService.registerManufacturedDevices(body.get("sensorCodes"))));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("message", ex.getMessage()));
         }
     }
 

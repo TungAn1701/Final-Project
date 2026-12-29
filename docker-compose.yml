@@ -8,10 +8,10 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-insole_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-insole_secure_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
       POSTGRES_DB: ${POSTGRES_DB:-insole_db}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -31,7 +31,7 @@ services:
     restart: always
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -57,8 +57,8 @@ services:
       - CUSTOMER_SERVICE_URL=http://customer-service:8082
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
-      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
-      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env (see .env.example)}
       - SERVER_PORT=8081
     depends_on:
       redis:
@@ -80,12 +80,14 @@ services:
     environment:
       - DATABASE_URL=jdbc:postgresql://db:5432/${POSTGRES_DB:-insole_db}
       - POSTGRES_USER=${POSTGRES_USER:-insole_user}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-insole_secure_password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
       - AI_SERVICE_URL=http://ai-service:8084
-      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
-      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+      - SEED_DEMO_DATA=${SEED_DEMO_DATA:-false}
+      - DEMO_ACCOUNT_PASSWORD=${DEMO_ACCOUNT_PASSWORD:-}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env (see .env.example)}
       - SERVER_PORT=8082
     depends_on:
       db:
@@ -110,8 +112,8 @@ services:
       - "8084"
     environment:
       - PORT=8084
-      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
-      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env (see .env.example)}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8084/health"]
       interval: 10s
@@ -135,21 +137,40 @@ services:
     environment:
       - DATABASE_URL=jdbc:postgresql://db:5432/${POSTGRES_DB:-insole_db}
       - POSTGRES_USER=${POSTGRES_USER:-insole_user}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-insole_secure_password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
-      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
-      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
-      - PAYMENT_SANDBOX_ENABLED=${PAYMENT_SANDBOX_ENABLED:-true}
-      - MOMO_PARTNER_CODE=${MOMO_PARTNER_CODE:-MOMOSOLESENSE2026}
-      - MOMO_ACCESS_KEY=${MOMO_ACCESS_KEY:-F8BBA842ECF85}
-      - MOMO_SECRET_KEY=${MOMO_SECRET_KEY:-K951B6PE1waDMi640xX08PD3vg6EkVlz}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env (see .env.example)}
+      - PAYMENT_SANDBOX_ENABLED=${PAYMENT_SANDBOX_ENABLED:-false}
+      - SEED_DEMO_DATA=${SEED_DEMO_DATA:-false}
+      - MOMO_PARTNER_CODE=${MOMO_PARTNER_CODE:?Set MOMO_PARTNER_CODE in .env (see .env.example)}
+      - MOMO_ACCESS_KEY=${MOMO_ACCESS_KEY:?Set MOMO_ACCESS_KEY in .env (see .env.example)}
+      - MOMO_SECRET_KEY=${MOMO_SECRET_KEY:?Set MOMO_SECRET_KEY in .env (see .env.example)}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+      - APP_BASE_URL=${APP_BASE_URL:-http://localhost:5173}
       - SERVER_PORT=8083
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks:
+      - insole-network
+
+  # Forwards Stripe test webhooks to a machine Stripe cannot reach (localhost).
+  # Start with: docker compose --profile stripe up -d stripe-cli
+  stripe-cli:
+    image: stripe/stripe-cli:latest
+    container_name: insole-stripe-cli
+    profiles: ["stripe"]
+    restart: unless-stopped
+    environment:
+      - STRIPE_API_KEY=${STRIPE_SECRET_KEY:-}
+    command: listen --events checkout.session.completed,checkout.session.async_payment_succeeded --forward-to http://payment-service:8083/api/v1/payments/stripe/webhook
+    depends_on:
+      - payment-service
     networks:
       - insole-network
 
@@ -172,8 +193,8 @@ services:
       - AI_SERVICE_URL=http://ai-service:8084
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
-      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
-      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:?Set INTERNAL_SERVICE_KEY in .env (see .env.example)}
       - SWAGGER_ENABLED=${SWAGGER_ENABLED:-true}
       - SERVER_PORT=8000
     depends_on:

@@ -35,6 +35,8 @@ public class AuthController {
     public static final int MIN_PASSWORD_LENGTH = 8;
     public static final int MAX_LOGIN_ATTEMPTS_PER_MINUTE = 15;
     public static final int MAX_LOGIN_IP_ATTEMPTS_PER_MINUTE = 30;
+    /** Counted per account whatever the source IP, so changing IP does not give unlimited guesses. */
+    public static final int MAX_LOGIN_ACCOUNT_ATTEMPTS_PER_MINUTE = 30;
     public static final int MAX_REGISTER_ATTEMPTS_PER_MINUTE = 10;
     public static final int MAX_REGISTER_IP_ATTEMPTS_PER_MINUTE = 15;
 
@@ -60,8 +62,8 @@ public class AuthController {
     @Value("${auth.fallback.enabled:false}")
     private boolean fallbackEnabled = false;
 
-    @Value("${internal.service.key:smart-insole-internal-service-secret}")
-    private String internalServiceKey = "smart-insole-internal-service-secret";
+    @Value("${internal.service.key}")
+    private String internalServiceKey;
 
     @Value("${rate-limit.trust-proxy:true}")
     private boolean trustProxy = true;
@@ -145,7 +147,7 @@ public class AuthController {
         }
 
         String username = req.getUsername().trim();
-        String password = req.getPassword().trim();
+        String password = req.getPassword();
 
         if (password.length() < MIN_PASSWORD_LENGTH) {
             return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -163,12 +165,15 @@ public class AuthController {
 
         final String normalizedRole = reqRole;
         final String rateLimitKey = buildRateLimitKey("login", username, httpRequest);
+        final String accountRateLimitKey = "login-account:" + username.toLowerCase(java.util.Locale.ROOT);
         final String ipRateLimitKey = buildIpRateLimitKey("login", httpRequest);
 
         Mono<Boolean> rateLimitMono = checkDualRateLimit(
                 ipRateLimitKey, MAX_LOGIN_IP_ATTEMPTS_PER_MINUTE,
                 rateLimitKey, MAX_LOGIN_ATTEMPTS_PER_MINUTE
-        );
+        ).flatMap(allowed -> Boolean.FALSE.equals(allowed) || blacklistService == null
+                ? Mono.just(allowed)
+                : blacklistService.checkRateLimit(accountRateLimitKey, MAX_LOGIN_ACCOUNT_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1)));
 
         return rateLimitMono.flatMap(allowed -> {
             if (Boolean.FALSE.equals(allowed)) {
@@ -196,6 +201,7 @@ public class AuthController {
                             if (status.is2xxSuccessful()) {
                                 Mono<Boolean> resetMono = blacklistService != null
                                         ? blacklistService.resetRateLimit(rateLimitKey)
+                                                .then(blacklistService.resetRateLimit(accountRateLimitKey))
                                         : Mono.just(true);
                                 return resetMono.then(
                                         clientResp.bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})

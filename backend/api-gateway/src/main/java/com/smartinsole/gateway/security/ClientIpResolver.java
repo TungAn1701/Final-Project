@@ -25,9 +25,13 @@ public final class ClientIpResolver {
         if (trustPrivateProxy && isTrustedProxyAddress(inetAddr)) {
             String forwardedFor = request.getHeaders().getFirst("X-Forwarded-For");
             if (forwardedFor != null && !forwardedFor.isBlank()) {
-                String firstHop = forwardedFor.split(",")[0].trim();
-                if (!firstHop.isBlank()) {
-                    return firstHop;
+                // The proxy appends the address it saw at the end; earlier entries come from the client and can be forged
+                String[] hops = forwardedFor.split(",");
+                for (int i = hops.length - 1; i >= 0; i--) {
+                    String hop = hops[i].trim();
+                    if (!hop.isBlank() && !hop.equals(peerIp)) {
+                        return hop;
+                    }
                 }
             }
             String realIp = request.getHeaders().getFirst("X-Real-IP");

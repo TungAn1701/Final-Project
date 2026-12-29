@@ -68,21 +68,14 @@ function renderThermalField(ctx, pressures) {
   const p4 = Math.max(0, Number(pressures?.p4) || 0);
   const p5 = Math.max(0, Number(pressures?.p5) || 0);
 
-  // Subtle organic anatomical forefoot continuation derived from MT1 (p1) & Cuboid (p5)
-  const lateralForefoot = p1 * 0.42 + p5 * 0.28;
-  const halluxTip = p1 * 0.52;
-
   const kernels = [
-    // 6 real Strategy 1-3-1-1 Inverted Triangle sensors
+    // Chỉ 6 cảm biến thật của sơ đồ 1-3-1-1. Không vẽ thêm vùng ngón chân hay ức ngoài vì sơ đồ này không đo ở đó.
     { cx: 100, cy: 298, amp: p0, inv2sx2: 1 / (2 * 28 * 28), inv2sy2: 1 / (2 * 31 * 31) }, // p0 Heel
     { cx: 72, cy: 108, amp: p1, inv2sx2: 1 / (2 * 25 * 25), inv2sy2: 1 / (2 * 27 * 27) },  // p1 MT1
     { cx: 75, cy: 162, amp: p2 * 1.45, inv2sx2: 1 / (2 * 20 * 20), inv2sy2: 1 / (2 * 23 * 23) }, // p2 Ant Medial
     { cx: 104, cy: 206, amp: p3 * 1.65, inv2sx2: 1 / (2 * 21 * 21), inv2sy2: 1 / (2 * 24 * 24) }, // p3 Apex near P5
     { cx: 75, cy: 248, amp: p4 * 1.45, inv2sx2: 1 / (2 * 20 * 20), inv2sy2: 1 / (2 * 23 * 23) }, // p4 Post Medial
     { cx: 136, cy: 206, amp: p5 * 1.35, inv2sx2: 1 / (2 * 21 * 21), inv2sy2: 1 / (2 * 34 * 34) }, // p5 Lateral Cuboid
-    // Organic forefoot continuity
-    { cx: 80, cy: 56, amp: halluxTip, inv2sx2: 1 / (2 * 20 * 20), inv2sy2: 1 / (2 * 20 * 20) },
-    { cx: 124, cy: 118, amp: lateralForefoot, inv2sx2: 1 / (2 * 24 * 24), inv2sy2: 1 / (2 * 26 * 26) },
   ];
 
   const field = new Float32Array(GRID_W * GRID_H);

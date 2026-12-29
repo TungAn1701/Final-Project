@@ -2,14 +2,19 @@ package com.smartinsole.customer.controller;
 
 import com.smartinsole.common.dto.CustomerDto;
 import com.smartinsole.customer.entity.CustomerEntity;
+import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.CustomerRepository;
+import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.repository.UserRepository;
 import com.smartinsole.customer.service.CustomerCacheService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Optional;
@@ -22,14 +27,24 @@ public class CustomerController {
 
     private final CustomerRepository customerRepository;
     private final CustomerCacheService cacheService;
+    private final UserRepository userRepository;
+    private final GaitSessionRepository sessionRepository;
 
     @Autowired
     public CustomerController(
             CustomerRepository customerRepository,
-            @Autowired(required = false) CustomerCacheService cacheService
+            @Autowired(required = false) CustomerCacheService cacheService,
+            UserRepository userRepository,
+            GaitSessionRepository sessionRepository
     ) {
         this.customerRepository = customerRepository;
         this.cacheService = cacheService;
+        this.userRepository = userRepository;
+        this.sessionRepository = sessionRepository;
+    }
+
+    public CustomerController(CustomerRepository customerRepository, CustomerCacheService cacheService) {
+        this(customerRepository, cacheService, null, null);
     }
 
     public CustomerController(CustomerRepository customerRepository) {
@@ -73,6 +88,20 @@ public class CustomerController {
         return ownCustomerId == null || !ownCustomerId.equals(targetCustomerId);
     }
 
+    /** Same ranges as ai-service accepts; 0 means "not provided". */
+    private static void validateBodyMetrics(CustomerDto dto) {
+        requireRange(dto.getAge(), 1, 120, "Tuổi phải từ 1 đến 120.");
+        requireRange(dto.getHeightCm(), 100, 230, "Chiều cao phải từ 100 đến 230 cm.");
+        requireRange(dto.getWeightKg(), 20, 200, "Cân nặng phải từ 20 đến 200 kg.");
+        requireRange(dto.getShoeSizeEu(), 28, 52, "Cỡ giày EU phải từ 28 đến 52.");
+    }
+
+    private static void requireRange(double value, double min, double max, String message) {
+        if (value != 0 && !(value >= min && value <= max)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
+        }
+    }
+
     // 1. Create Customer Profile
     @PostMapping({"/api/v1/customers", "/api/v1/patients"})
     public ResponseEntity<CustomerDto> createCustomer(@RequestBody CustomerDto dto) {
@@ -82,6 +111,10 @@ public class CustomerController {
         if (dto.getId() != null && !dto.getId().isBlank() && customerRepository.existsById(dto.getId())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).build();
         }
+        if (dto.getFullName() == null || dto.getFullName().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập họ tên khách hàng.");
+        }
+        validateBodyMetrics(dto);
         CustomerEntity entity = CustomerEntity.builder()
                 .id(dto.getId() != null && !dto.getId().isBlank() ? dto.getId() : UUID.randomUUID().toString())
                 .fullName(dto.getFullName())
@@ -148,6 +181,7 @@ public class CustomerController {
         if (isCustomerAccessDenied(id)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
+        validateBodyMetrics(dto);
         return customerRepository.findById(id).map(existing -> {
             if (dto.getFullName() != null) existing.setFullName(dto.getFullName());
             if (dto.getEmail() != null) existing.setEmail(dto.getEmail());
@@ -170,15 +204,24 @@ public class CustomerController {
     }
 
     // 5. Delete Customer
+    @Transactional
     @DeleteMapping({"/api/v1/customers/{id}", "/api/v1/patients/{id}"})
     public ResponseEntity<Void> deleteCustomer(@PathVariable String id) {
         if (hasRole("CUSTOMER") || hasRole("TECHNICIAN")) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         if (customerRepository.existsById(id)) {
+            List<String> sessionIds = sessionRepository != null
+                    ? sessionRepository.findByCustomerIdOrderByCreatedAtDesc(id).stream().map(GaitSessionEntity::getId).toList()
+                    : List.of();
+            // Remove linked logins too, otherwise a deleted customer could still sign in
+            if (userRepository != null) {
+                userRepository.deleteByCustomerId(id);
+            }
             customerRepository.deleteById(id);
             if (cacheService != null) {
                 cacheService.evictCustomer(id);
+                sessionIds.forEach(cacheService::evictSession);
             }
             return ResponseEntity.noContent().build();
         }

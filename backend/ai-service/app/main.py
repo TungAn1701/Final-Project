@@ -23,14 +23,15 @@ from app.schemas import (
     StepPredictResponse,
 )
 
-JWT_SECRET = os.getenv(
-    "JWT_SECRET",
-    "SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!",
-)
-INTERNAL_SERVICE_KEY = os.getenv(
-    "INTERNAL_SERVICE_KEY",
-    "smart-insole-internal-service-secret",
-)
+def _required_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable {name}")
+    return value
+
+
+JWT_SECRET = _required_env("JWT_SECRET")
+INTERNAL_SERVICE_KEY = _required_env("INTERNAL_SERVICE_KEY")
 
 app = FastAPI(
     title="Smart Insole AI Inference Service (1-3-1-1 Triangle Right Foot)",
@@ -156,6 +157,18 @@ def predict_session(
     all_right_results: List[Dict[str, Any]] = []
     skipped_left = 0
 
+    right_steps = [s for s in req.steps if (s.footSide or "right").strip().lower() != "left"]
+    predictions = iter(
+        predictor.predict_steps(
+            [(_samples_to_matrix(s.samples), s.fsHz) for s in right_steps],
+            shoe_size_eu=req.shoeSizeEu,
+            foot_length_cm=req.footLengthCm,
+            foot_width_cm=req.footWidthCm,
+            weight_kg=req.weightKg,
+            height_cm=req.heightCm,
+        )
+    )
+
     for idx, step in enumerate(req.steps, start=1):
         side = (step.footSide or "right").strip().lower()
         step_id = step.stepId if step.stepId is not None else idx
@@ -170,28 +183,21 @@ def predict_session(
             )
             continue
 
-        signals = _samples_to_matrix(step.samples)
-        res = predictor.predict_step(
-            signals_6ch=signals,
-            shoe_size_eu=req.shoeSizeEu,
-            foot_length_cm=req.footLengthCm,
-            foot_width_cm=req.footWidthCm,
-            weight_kg=req.weightKg,
-            height_cm=req.heightCm,
-            fs_hz=step.fsHz,
+        res = next(predictions)
+        step_results.append(
+            {
+                "stepId": step_id,
+                "footSide": "right",
+                "analysisStatus": "ANALYZED" if res["is_valid_step"] else "INVALID_STEP",
+                **res,
+            }
         )
-        res_with_meta = {
-            "stepId": step_id,
-            "footSide": "right",
-            "analysisStatus": "ANALYZED" if res["is_valid_step"] else "INVALID_STEP",
-            **res,
-        }
-        step_results.append(res_with_meta)
         all_right_results.append(res)
         if res["is_valid_step"]:
             valid_right_results.append(res)
 
-    pool = valid_right_results if valid_right_results else all_right_results
+    # Never derive a diagnosis from steps the Stage 1 model rejected
+    pool = valid_right_results
     if not pool:
         return {
             "sensor_layout": "1-3-1-1-TRIANGLE-RIGHT-41-43",

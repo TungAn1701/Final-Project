@@ -12,10 +12,6 @@ import java.util.Optional;
 @Repository
 public interface CustomerRepository extends JpaRepository<CustomerEntity, String> {
 
-    Optional<CustomerEntity> findByEmail(String email);
-
-    Optional<CustomerEntity> findByPhoneNumber(String phoneNumber);
-
     @Query("SELECT c FROM CustomerEntity c WHERE LOWER(c.fullName) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
            "OR LOWER(c.phoneNumber) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
            "OR LOWER(c.email) LIKE LOWER(CONCAT('%', :keyword, '%'))")

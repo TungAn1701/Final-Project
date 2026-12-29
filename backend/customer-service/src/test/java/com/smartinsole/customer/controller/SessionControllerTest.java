@@ -117,7 +117,7 @@ class SessionControllerTest {
         CustomerEntity customer = createCustomer("cust-1");
         GaitSessionEntity session = createSession("sess-1", customer);
 
-        when(sessionRepository.findById("sess-1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByIdForUpdate("sess-1")).thenReturn(Optional.of(session));
         when(sessionRepository.save(any(GaitSessionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ResponseEntity<GaitSessionDto> resp = controller.completeSession("sess-1");
@@ -125,7 +125,7 @@ class SessionControllerTest {
         assertEquals("COMPLETED", resp.getBody().getStatus());
         assertNotNull(resp.getBody().getEndTime());
 
-        when(sessionRepository.findById("sess-unknown")).thenReturn(Optional.empty());
+        when(sessionRepository.findByIdForUpdate("sess-unknown")).thenReturn(Optional.empty());
         ResponseEntity<GaitSessionDto> notFound = controller.completeSession("sess-unknown");
         assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
     }
@@ -150,7 +150,7 @@ class SessionControllerTest {
     @DisplayName("Redis Cache-Aside: getSession returns cached session without querying DB on cache hit")
     void testGetSessionRedisCacheHit() {
         CustomerCacheService cacheService = mock(CustomerCacheService.class);
-        SessionController cachedController = new SessionController(sessionRepository, customerRepository, cacheService);
+        SessionController cachedController = new SessionController(sessionRepository, customerRepository, cacheService, null);
 
         GaitSessionDto cachedDto = GaitSessionDto.builder().id("s-cached").status("RECORDING").stepCount(25).build();
         when(cacheService.getCachedSession("s-cached")).thenReturn(Optional.of(cachedDto));

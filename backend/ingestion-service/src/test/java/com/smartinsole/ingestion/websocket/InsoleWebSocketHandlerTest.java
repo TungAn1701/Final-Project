@@ -15,7 +15,6 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
-import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
@@ -44,15 +43,13 @@ class InsoleWebSocketHandlerTest {
     }
 
     @Test
-    @DisplayName("WebSocket connection established extracts query parameters")
+    @DisplayName("WebSocket connection established uses only the verified session_id and foot_side")
     void testAfterConnectionEstablished() {
-        URI uri = URI.create("ws://localhost:8081/ws/sensor-stream?session_id=sess-99&foot_side=left");
-        when(session.getUri()).thenReturn(uri);
-
-        Map<String, Object> attributes = new HashMap<>();
+        Map<String, Object> attributes = new HashMap<>(Map.of("session_id", "sess-99", "foot_side", "left"));
         when(session.getAttributes()).thenReturn(attributes);
 
         handler.afterConnectionEstablished(session);
+        verify(session, never()).getUri();
 
         assertEquals("sess-99", attributes.get("session_id"));
         assertEquals("left", attributes.get("foot_side"));
@@ -119,14 +116,12 @@ class InsoleWebSocketHandlerTest {
     @DisplayName("WebSocket ownership protection prevents second conflicting connection from wiping active buffer")
     void testConflictingConnectionCannotEvictActiveBuffer() {
         WebSocketSession ownerSession = mock(WebSocketSession.class);
-        Map<String, Object> ownerAttrs = new HashMap<>();
-        when(ownerSession.getUri()).thenReturn(URI.create("ws://localhost:8081/ws/sensor-stream?session_id=sess-shared&foot_side=right"));
+        Map<String, Object> ownerAttrs = new HashMap<>(Map.of("session_id", "sess-shared", "foot_side", "right"));
         when(ownerSession.getAttributes()).thenReturn(ownerAttrs);
         when(ownerSession.getId()).thenReturn("ws-owner-1");
 
         WebSocketSession intruderSession = mock(WebSocketSession.class);
-        Map<String, Object> intruderAttrs = new HashMap<>();
-        when(intruderSession.getUri()).thenReturn(URI.create("ws://localhost:8081/ws/sensor-stream?session_id=sess-shared&foot_side=right"));
+        Map<String, Object> intruderAttrs = new HashMap<>(Map.of("session_id", "sess-shared", "foot_side", "right"));
         when(intruderSession.getAttributes()).thenReturn(intruderAttrs);
         when(intruderSession.getId()).thenReturn("ws-intruder-2");
 

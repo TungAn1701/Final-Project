@@ -57,3 +57,9 @@ Thumbs.db
 
 # Graphify Output
 graphify-out/
+
+# Thesis documents (không commit)
+Định hướng đồ án/
+
+# Office temp/lock files
+~$*

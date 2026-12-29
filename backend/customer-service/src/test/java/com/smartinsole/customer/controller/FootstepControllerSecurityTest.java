@@ -7,6 +7,7 @@ import com.smartinsole.customer.entity.FootstepMeasurementEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.FootstepMeasurementRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.service.FootstepRecordingService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -35,11 +36,14 @@ class FootstepControllerSecurityTest {
     @Mock
     private GaitSessionRepository sessionRepository;
 
+    @Mock
+    private FootstepRecordingService recordingService;
+
     private FootstepController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new FootstepController(footstepRepository, sessionRepository);
+        controller = new FootstepController(footstepRepository, sessionRepository, recordingService, null);
         SecurityContextHolder.clearContext();
     }
 
@@ -55,7 +59,7 @@ class FootstepControllerSecurityTest {
                 .id("sess-victim")
                 .customer(CustomerEntity.builder().id("CUST-8802").build())
                 .build();
-        when(sessionRepository.findById("sess-victim")).thenReturn(Optional.of(victimSession));
+        when(sessionRepository.findWithCustomerById("sess-victim")).thenReturn(Optional.of(victimSession));
 
         UsernamePasswordAuthenticationToken attacker = new UsernamePasswordAuthenticationToken(
                 "patient_le", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
@@ -71,14 +75,15 @@ class FootstepControllerSecurityTest {
                 .build();
 
         assertEquals(HttpStatus.FORBIDDEN, controller.recordFootstep("sess-victim", payload).getStatusCode());
-        verify(footstepRepository, never()).save(any());
+        verifyNoInteractions(recordingService);
 
         // ROLE_SERVICE (internal ingestion-service) is permitted
         UsernamePasswordAuthenticationToken serviceAuth = new UsernamePasswordAuthenticationToken(
                 "internal-service", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_SERVICE"))
         );
         SecurityContextHolder.getContext().setAuthentication(serviceAuth);
-        when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(recordingService.record(any(), any(), any()))
+                .thenReturn(FootstepMeasurementEntity.builder().id("step-1").session(victimSession).build());
 
         assertEquals(HttpStatus.CREATED, controller.recordFootstep("sess-victim", payload).getStatusCode());
     }

@@ -21,11 +21,11 @@ public class FSRSampleDto implements Serializable {
 
     private double timestampMs;
     private double p0; // Heel
-    private double p1; // Hallux (Great Toe)
-    private double p2; // 1st Metatarsal head
-    private double p3; // 5th Metatarsal head
-    private double p4; // Medial Arch
-    private double p5; // Lateral Arch
+    private double p1; // MT1 / 1st metatarsal
+    private double p2; // Anterior medial arch
+    private double p3; // Apex medial arch (near P5)
+    private double p4; // Posterior medial arch
+    private double p5; // Lateral arch / cuboid
 
     @JsonIgnore
     public double getTotalPressure() {

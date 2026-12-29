@@ -13,6 +13,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import org.springframework.test.util.ReflectionTestUtils;
+
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +40,7 @@ class JwtAuthenticationFilterTest {
     @BeforeEach
     void setUp() {
         filter = new JwtAuthenticationFilter(jwtProvider);
+        ReflectionTestUtils.setField(filter, "internalServiceKey", "smart-insole-internal-service-secret");
         SecurityContextHolder.clearContext();
     }
 

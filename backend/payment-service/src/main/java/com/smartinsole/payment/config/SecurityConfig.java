@@ -1,5 +1,6 @@
 package com.smartinsole.payment.config;
 
+import jakarta.servlet.DispatcherType;
 import com.smartinsole.payment.security.JwtAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,13 +30,16 @@ public class SecurityConfig {
                 .cors(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // Error dispatches keep their real status (400/500) instead of turning into 403
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(
                                 "/health",
                                 "/actuator/health",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
-                                "/api/v1/payments/momo/ipn" // Authenticated via MoMo HMAC-SHA256 signature
+                                "/api/v1/payments/momo/ipn", // Authenticated via MoMo HMAC-SHA256 signature
+                                "/api/v1/payments/stripe/webhook" // Authenticated via Stripe-Signature header
                         ).permitAll()
                         .requestMatchers("/actuator/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/**").authenticated()

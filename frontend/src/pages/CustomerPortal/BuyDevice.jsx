@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { paymentApi } from '../../api/paymentApi';
-import { verificationStore, generateSensorSerial, getSensorShortCode } from '../../api/verificationStore';
+import { verificationStore, getSensorShortCode } from '../../api/verificationStore';
 import {
   Cpu,
   ShieldCheck,
@@ -24,8 +24,18 @@ import {
   FileText,
 } from 'lucide-react';
 
+const STRIPE_CHECK_ATTEMPTS = 6;
+const STRIPE_CHECK_DELAY_MS = 2000;
+
+const getErrorMessage = (error) =>
+  error?.response?.data?.message ||
+  'Không kết nối được tới máy chủ thanh toán. Đơn hàng chưa được thanh toán, vui lòng thử lại sau.';
+
 export const BuyDevice = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const returnedOrder = searchParams.get('order');
+  const stripeResult = searchParams.get('stripe');
   const { user } = useAuth();
 
   const customerId = user?.customerId || 'CUST-NEW';
@@ -50,17 +60,101 @@ export const BuyDevice = () => {
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
   const [orderCode, setOrderCode] = useState('');
   const [selectedGateway, setSelectedGateway] = useState('MOMO'); // 'MOMO' | 'STRIPE'
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvc, setCardCvc] = useState('');
-  const [cardName, setCardName] = useState('');
+  const [paymentError, setPaymentError] = useState('');
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
   // Success state
-  const [purchasedSensor, setPurchasedSensor] = useState(null);
+  const [purchasedDevices, setPurchasedDevices] = useState([]);
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
 
+  // Return from Stripe: '' | 'checking' | 'pending' | 'cancelled' | 'error'
+  const [stripeStatus, setStripeStatus] = useState('');
+  const [stripeMessage, setStripeMessage] = useState('');
+  const [stripeCheckRound, setStripeCheckRound] = useState(0);
+
   const totalPrice = unitPrice * quantity;
+
+  const showPaidOrder = (order, devices) => {
+    const newCodes = new Set(devices.map((d) => d.sensorCode));
+    const knownDevices = verificationStore
+      .getSensorsByCustomerId(customerId)
+      .filter((d) => !newCodes.has(d.sensorCode));
+    verificationStore.syncDevicesFromBackend(
+      customerId,
+      [...devices, ...knownDevices],
+      customerName
+    );
+    setIsPaymentOpen(false);
+    setPurchasedDevices(devices);
+    setDeliveryAddress(order?.shippingAddress || '');
+    setIsSuccessModalOpen(true);
+  };
+
+  // Back from Stripe's page: the server asks Stripe for the result, no confirmation click needed
+  useEffect(() => {
+    if (!returnedOrder || !stripeResult) return undefined;
+    let cancelled = false;
+
+    const checkPayment = async () => {
+      setStripeStatus('checking');
+      const attempts = stripeResult === 'cancel' ? 1 : STRIPE_CHECK_ATTEMPTS;
+      try {
+        for (let i = 0; i < attempts; i += 1) {
+          const result = await paymentApi.verifyStripePayment(returnedOrder);
+          if (cancelled) return;
+          if (result.paid) {
+            setStripeStatus('');
+            showPaidOrder(result.order, result.devices || []);
+            setSearchParams({}, { replace: true });
+            return;
+          }
+          if (result.expired) break;
+          if (i < attempts - 1) {
+            await new Promise((resolve) => setTimeout(resolve, STRIPE_CHECK_DELAY_MS));
+            if (cancelled) return;
+          }
+        }
+        setStripeStatus(stripeResult === 'cancel' ? 'cancelled' : 'pending');
+      } catch (error) {
+        if (cancelled) return;
+        setStripeMessage(
+          error?.response?.data?.message || 'Không kết nối được tới máy chủ để kiểm tra thanh toán.'
+        );
+        setStripeStatus('error');
+      }
+    };
+
+    checkPayment();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returnedOrder, stripeResult, stripeCheckRound]);
+
+  const goToStripe = async (code) => {
+    setIsProcessingPayment(true);
+    setPaymentError('');
+    try {
+      const result = await paymentApi.startStripeCheckout(code);
+      if (result.paid) {
+        setStripeStatus('');
+        showPaidOrder(result.order, result.devices || []);
+        setSearchParams({}, { replace: true });
+      } else {
+        window.location.assign(result.checkoutUrl);
+        return;
+      }
+    } catch (error) {
+      const message = getErrorMessage(error);
+      setPaymentError(message);
+      if (stripeStatus) {
+        setStripeMessage(message);
+        setStripeStatus('error');
+      }
+    }
+    setIsProcessingPayment(false);
+  };
 
   const SIZES = [
     {
@@ -104,7 +198,7 @@ export const BuyDevice = () => {
       return;
     }
 
-    let code = `TB${Date.now().toString().slice(-6)}`;
+    setIsProcessingPayment(true);
     try {
       const initRes = await paymentApi.createDeviceOrder({
         customerId,
@@ -116,53 +210,77 @@ export const BuyDevice = () => {
         shippingAddress: shippingAddress.trim(),
         notes: notes.trim(),
       });
-      if (initRes?.order?.orderCode) {
-        code = initRes.order.orderCode;
-      }
-    } catch {
-      // Offline preview fallback when payment-service is not running
+      setOrderCode(initRes.order.orderCode);
+      setPaymentError('');
+      setIsPaymentOpen(true);
+    } catch (error) {
+      setFormError(getErrorMessage(error));
+    } finally {
+      setIsProcessingPayment(false);
     }
-
-    setOrderCode(code);
-    setIsPaymentOpen(true);
   };
 
+  // MoMo is still simulated by payment-service; Stripe orders go through goToStripe
   const handleConfirmPayment = async () => {
     setIsProcessingPayment(true);
-
-    let backendSerial = null;
+    setPaymentError('');
     try {
       const fulfilled = await paymentApi.confirmSandboxPayment(orderCode);
-      if (fulfilled?.newlyIssuedDevices?.length > 0) {
-        backendSerial = fulfilled.newlyIssuedDevices[0].sensorCode;
-      }
-    } catch {
-      // Offline preview fallback
-    }
-
-    setTimeout(() => {
-      // Sync issued hardware sensor to local state / store (unlimited scans included)
-      const serial = backendSerial || generateSensorSerial();
-      const deviceLabel = `Cảm biến SoleSense (Size ${selectedSize})`;
-      const createdSensor = verificationStore.addAdditionalSensorForCustomer(
-        {
-          id: customerId,
-          fullName: fullName.trim(),
-          shoeSizeEu: selectedSize === 'S' ? 37.5 : selectedSize === 'M' ? 41.0 : 44.0,
-        },
-        serial,
-        deviceLabel
-      );
-
+      showPaidOrder(fulfilled.order, fulfilled.newlyIssuedDevices || []);
+    } catch (error) {
+      setPaymentError(getErrorMessage(error));
+    } finally {
       setIsProcessingPayment(false);
-      setIsPaymentOpen(false);
-      setPurchasedSensor(createdSensor);
-      setIsSuccessModalOpen(true);
-    }, 900);
+    }
   };
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
+      {stripeStatus && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`p-4 rounded-2xl border text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            stripeStatus === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : stripeStatus === 'checking'
+                ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {stripeStatus === 'checking' && (
+              <div className="w-4 h-4 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
+            )}
+            <span className="font-semibold">
+              {stripeStatus === 'checking' && `Đang kiểm tra kết quả thanh toán đơn #${returnedOrder} với Stripe...`}
+              {stripeStatus === 'cancelled' && `Đơn #${returnedOrder} chưa được thanh toán. Bạn có thể thanh toán lại bất cứ lúc nào.`}
+              {stripeStatus === 'pending' && `Stripe chưa ghi nhận thanh toán cho đơn #${returnedOrder}.`}
+              {stripeStatus === 'error' && stripeMessage}
+            </span>
+          </div>
+          {stripeStatus !== 'checking' && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setStripeCheckRound((n) => n + 1)}
+                className="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Kiểm tra lại
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingPayment}
+                onClick={() => goToStripe(returnedOrder)}
+                className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Thanh toán lại
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Top Banner */}
       <div className="glass-card rounded-3xl p-6 sm:p-8 bg-gradient-to-r from-white via-teal-50/50 to-emerald-50/40 border border-teal-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2.5 max-w-2xl">
@@ -174,7 +292,7 @@ export const BuyDevice = () => {
             Đặt Mua Bộ Thiết Bị Cảm Biến Áp Lực Bàn Chân
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed font-normal">
-            Thiết bị cảm biến màng mỏng FSR 6 điểm kết nối không dây BLE 50Hz. Khi hoàn tất thanh toán, hệ thống sẽ tự động cấp một mã thiết bị mới gắn thẳng vào tài khoản của bạn để bắt đầu đo áp lực ngay lập tức.
+            Thiết bị cảm biến màng mỏng FSR 6 điểm theo sơ đồ 1-3-1-1, kết nối không dây BLE 50Hz. Khi hoàn tất thanh toán, hệ thống sẽ tự động cấp một mã thiết bị mới gắn thẳng vào tài khoản của bạn để bắt đầu đo áp lực ngay lập tức.
           </p>
         </div>
 
@@ -453,7 +571,8 @@ export const BuyDevice = () => {
 
             <button
               type="submit"
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-teal-600/25 hover:shadow-teal-600/40 transition cursor-pointer flex items-center justify-center gap-2"
+              disabled={isProcessingPayment}
+              className="disabled:opacity-60 w-full py-4 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-teal-600/25 hover:shadow-teal-600/40 transition cursor-pointer flex items-center justify-center gap-2"
             >
               <Smartphone className="w-5 h-5" aria-hidden="true" />
               <span>Tiến Hành Thanh Toán (MoMo / Stripe)</span>
@@ -718,6 +837,12 @@ export const BuyDevice = () => {
                 </button>
               </div>
 
+              {paymentError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                  {paymentError}
+                </div>
+              )}
+
               {/* GATEWAY 1: MOMO QR CODE */}
               {selectedGateway === 'MOMO' && (
                 <div className="space-y-4 text-center">
@@ -780,64 +905,10 @@ export const BuyDevice = () => {
               {/* GATEWAY 2: STRIPE CREDIT CARD */}
               {selectedGateway === 'STRIPE' && (
                 <div className="space-y-4">
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Số thẻ tín dụng / ghi nợ (Visa, MasterCard)
-                      </label>
-                      <div className="relative">
-                        <input
-                          type="text"
-                          value={cardNumber}
-                          onChange={(e) => setCardNumber(e.target.value)}
-                          placeholder="•••• •••• •••• ••••"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 text-sm font-mono pl-10"
-                        />
-                        <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Hạn thẻ (MM/YY)
-                        </label>
-                        <input
-                          type="text"
-                          value={cardExpiry}
-                          onChange={(e) => setCardExpiry(e.target.value)}
-                          placeholder="MM/YY"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 text-sm font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          CVC / CVV
-                        </label>
-                        <input
-                          type="password"
-                          maxLength={4}
-                          value={cardCvc}
-                          onChange={(e) => setCardCvc(e.target.value)}
-                          placeholder="CVC"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 text-sm font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Tên in trên thẻ
-                      </label>
-                      <input
-                        type="text"
-                        value={cardName}
-                        onChange={(e) => setCardName(e.target.value)}
-                        placeholder="NGUYEN VAN A"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 text-sm uppercase font-mono"
-                      />
-                    </div>
-                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Bạn sẽ được chuyển sang trang thanh toán bảo mật của Stripe để nhập thẻ. SoleSense không nhận và
+                    không lưu số thẻ. Thanh toán xong, bạn tự động quay lại đây và thiết bị được cấp vào tài khoản.
+                  </p>
 
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between">
                     <span className="text-slate-500 font-medium">Tổng tiền thanh toán:</span>
@@ -849,18 +920,18 @@ export const BuyDevice = () => {
                   <button
                     type="button"
                     disabled={isProcessingPayment}
-                    onClick={handleConfirmPayment}
+                    onClick={() => goToStripe(orderCode)}
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white font-extrabold text-sm shadow-md shadow-indigo-600/20 transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     {isProcessingPayment ? (
                       <>
                         <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        <span>Đang xử lý thanh toán thẻ...</span>
+                        <span>Đang chuyển sang Stripe...</span>
                       </>
                     ) : (
                       <>
                         <CreditCard className="w-4 h-4" />
-                        <span>Thanh Toán {totalPrice.toLocaleString('vi-VN')}đ Qua Thẻ Quốc Tế</span>
+                        <span>Thanh Toán {totalPrice.toLocaleString('vi-VN')}đ Qua Stripe</span>
                       </>
                     )}
                   </button>
@@ -872,7 +943,7 @@ export const BuyDevice = () => {
       )}
 
       {/* SUCCESS MODAL WITH BINDED NEW HARDWARE DEVICE */}
-      {isSuccessModalOpen && purchasedSensor && (
+      {isSuccessModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200"
           role="dialog"
@@ -888,7 +959,7 @@ export const BuyDevice = () => {
                 Đặt Hàng & Thanh Toán Thành Công!
               </h3>
               <p className="text-xs text-slate-600">
-                Bộ thiết bị cảm biến đang được chuẩn bị để giao đến địa chỉ của bạn: <strong>{shippingAddress}</strong>
+                Bộ thiết bị cảm biến đang được chuẩn bị để giao đến địa chỉ của bạn: <strong>{deliveryAddress}</strong>
               </p>
             </div>
 
@@ -897,19 +968,21 @@ export const BuyDevice = () => {
               <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wider block">
                 MÃ THIẾT BỊ MỚI ĐÃ ĐƯỢC CẤP VÀO TÀI KHOẢN:
               </span>
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="font-mono text-xl font-black text-slate-900 block">
-                    Thiết bị #{purchasedSensor.shortCode || getSensorShortCode(purchasedSensor.sensorCode)}
-                  </span>
-                  <span className="text-xs text-slate-500 font-mono">
-                    {purchasedSensor.sensorCode} • Cỡ EU {purchasedSensor.shoeSizeEu}
+              {purchasedDevices.map((device) => (
+                <div key={device.sensorCode} className="flex items-center justify-between">
+                  <div>
+                    <span className="font-mono text-xl font-black text-slate-900 block">
+                      Thiết bị #{device.shortCode || getSensorShortCode(device.sensorCode)}
+                    </span>
+                    <span className="text-xs text-slate-500 font-mono">
+                      {device.sensorCode} • Cỡ EU {device.shoeSizeEu}
+                    </span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-200/80 text-emerald-900 text-xs font-black">
+                    Kích Hoạt
                   </span>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-emerald-200/80 text-emerald-900 text-xs font-black">
-                  Kích Hoạt
-                </span>
-              </div>
+              ))}
               <div className="pt-2 border-t border-teal-200/70 flex items-center justify-between text-xs text-teal-900 font-bold">
                 <span>Quyền đo &amp; lưu lịch sử:</span>
                 <span className="font-mono text-emerald-700">Không giới hạn (Trọn đời)</span>

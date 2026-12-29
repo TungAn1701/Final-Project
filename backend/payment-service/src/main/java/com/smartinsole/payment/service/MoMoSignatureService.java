@@ -16,14 +16,14 @@ public class MoMoSignatureService {
 
     private static final String HMAC_SHA256 = "HmacSHA256";
 
-    @Value("${payment.momo.partner-code:MOMOSOLESENSE2026}")
-    private String partnerCode = "MOMOSOLESENSE2026";
+    @Value("${payment.momo.partner-code}")
+    private String partnerCode;
 
-    @Value("${payment.momo.access-key:F8BBA842ECF85}")
-    private String accessKey = "F8BBA842ECF85";
+    @Value("${payment.momo.access-key}")
+    private String accessKey;
 
-    @Value("${payment.momo.secret-key:K951B6PE1waDMi640xX08PD3vg6EkVlz}")
-    private String secretKey = "K951B6PE1waDMi640xX08PD3vg6EkVlz";
+    @Value("${payment.momo.secret-key}")
+    private String secretKey;
 
     public MoMoSignatureService() {
     }

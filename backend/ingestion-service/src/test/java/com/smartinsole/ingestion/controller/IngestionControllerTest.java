@@ -2,6 +2,7 @@ package com.smartinsole.ingestion.controller;
 
 import com.smartinsole.common.dto.FSRSampleDto;
 import com.smartinsole.common.dto.FootstepRawDataDto;
+import com.smartinsole.ingestion.security.SessionAccessGuard;
 import com.smartinsole.ingestion.service.BufferManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -11,6 +12,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -26,11 +28,15 @@ class IngestionControllerTest {
     @Mock
     private BufferManagerService bufferManagerService;
 
+    @Mock
+    private SessionAccessGuard accessGuard;
+
     private IngestionController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new IngestionController(bufferManagerService);
+        controller = new IngestionController(bufferManagerService, accessGuard);
+        lenient().when(accessGuard.check(any(), any())).thenReturn(HttpStatus.OK);
     }
 
     @Test
@@ -89,6 +95,20 @@ class IngestionControllerTest {
         assertEquals("processed", resp.getBody().get("status"));
         assertEquals(2, resp.getBody().get("processedSamples"));
         assertEquals(1, resp.getBody().get("detectedSteps"));
+    }
+
+    @Test
+    @DisplayName("REST ingest into another customer's session is refused before any sample is buffered")
+    void testIngestIntoForeignSessionRefused() {
+        when(accessGuard.check(eq("s-other"), any())).thenReturn(HttpStatus.FORBIDDEN);
+        List<FSRSampleDto> samples = List.of(new FSRSampleDto());
+
+        ResponseStatusException batch = assertThrows(ResponseStatusException.class, () -> controller.ingestBatch(
+                new IngestionController.BatchIngestRequest("s-other", "right", samples)));
+        assertEquals(HttpStatus.FORBIDDEN, batch.getStatusCode());
+        assertThrows(ResponseStatusException.class, () -> controller.ingestSample(
+                new IngestionController.SampleIngestRequest("s-other", "right", samples.get(0))));
+        verifyNoInteractions(bufferManagerService);
     }
 
     @Test

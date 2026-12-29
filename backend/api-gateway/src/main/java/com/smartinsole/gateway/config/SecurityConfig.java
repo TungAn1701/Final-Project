@@ -8,10 +8,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.SecurityWebFiltersOrder;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.authentication.HttpStatusServerEntryPoint;
 import org.springframework.security.web.server.header.ReferrerPolicyServerHttpHeadersWriter;
 import org.springframework.security.web.server.header.XFrameOptionsServerHttpHeadersWriter;
 
@@ -47,6 +49,10 @@ public class SecurityConfig {
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
+                // Plain 401 without "WWW-Authenticate: Basic", which would open the browser's own sign-in dialog
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(
+                        new HttpStatusServerEntryPoint(HttpStatus.UNAUTHORIZED)
+                ))
                 .headers(headers -> headers
                         .frameOptions(frame -> frame.mode(XFrameOptionsServerHttpHeadersWriter.Mode.DENY))
                         .contentTypeOptions(org.springframework.security.config.Customizer.withDefaults())
@@ -60,6 +66,8 @@ public class SecurityConfig {
                             .pathMatchers("/api/v1/auth/**").permitAll()
                             // MoMo IPN webhook is cryptographically verified via HMAC-SHA256 inside payment-service
                             .pathMatchers(HttpMethod.POST, "/api/v1/payments/momo/ipn").permitAll()
+                            // Stripe webhook is verified via the Stripe-Signature header inside payment-service
+                            .pathMatchers(HttpMethod.POST, "/api/v1/payments/stripe/webhook").permitAll()
                             .pathMatchers("/health", "/actuator/health").permitAll()
                             .pathMatchers("/actuator/**").hasRole("ADMIN");
                     // Swagger UI & OpenAPI Docs paths (togglable via SWAGGER_ENABLED env)

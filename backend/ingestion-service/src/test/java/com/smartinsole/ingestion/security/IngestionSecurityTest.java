@@ -84,7 +84,7 @@ class IngestionSecurityTest {
     @SuppressWarnings("unchecked")
     void testWebSocketHandshakeIdorProtection() {
         RestTemplate restTemplate = mock(RestTemplate.class);
-        WebSocketSessionHandshakeInterceptor interceptor = new WebSocketSessionHandshakeInterceptor(restTemplate);
+        WebSocketSessionHandshakeInterceptor interceptor = new WebSocketSessionHandshakeInterceptor(new SessionAccessGuard(restTemplate));
 
         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
                 "patient_le", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
@@ -106,5 +106,27 @@ class IngestionSecurityTest {
         boolean allowed = interceptor.beforeHandshake(req, resp, mock(WebSocketHandler.class), new HashMap<>());
         assertFalse(allowed);
         verify(resp, times(1)).setStatusCode(HttpStatus.FORBIDDEN);
+
+        // A repeated session_id could be read differently by two parsers -> refused outright
+        when(req.getURI()).thenReturn(URI.create("ws://localhost:8081/ws/sensor-stream?session_id=&session_id=sess-other"));
+        assertFalse(interceptor.beforeHandshake(req, resp, mock(WebSocketHandler.class), new HashMap<>()));
+        verify(resp, times(1)).setStatusCode(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("Session access is denied when customer-service cannot confirm the owner")
+    void testAccessGuardFailsClosed() {
+        SessionAccessGuard guard = new SessionAccessGuard(new RestTemplate() {
+            @Override
+            public <T> ResponseEntity<T> exchange(String url, HttpMethod method, HttpEntity<?> entity,
+                                                  ParameterizedTypeReference<T> type, Object... vars) {
+                throw new org.springframework.web.client.ResourceAccessException("down");
+            }
+        });
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                "patient_le", null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+        auth.setDetails("CUST-8801");
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, guard.check("sess-1", auth));
+        assertEquals(HttpStatus.BAD_REQUEST, guard.check("../customers", auth));
     }
 }

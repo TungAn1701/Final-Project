@@ -1,5 +1,6 @@
 package com.smartinsole.ingestion.config;
 
+import jakarta.servlet.DispatcherType;
 import com.smartinsole.ingestion.security.JwtAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -27,6 +28,8 @@ public class SecurityConfig {
                 .cors(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // Error dispatches keep their real status (400/500) instead of turning into 403
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(
                                 "/health",
                                 "/actuator/health",

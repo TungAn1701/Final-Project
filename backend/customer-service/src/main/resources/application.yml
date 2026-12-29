@@ -18,17 +18,26 @@ spring:
   jpa:
     hibernate:
       ddl-auto: update
+    open-in-view: false
     show-sql: false
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
+        # Footsteps of a session are inserted together
+        jdbc.batch_size: 50
+        order_inserts: true
 
 jwt:
-  secret: "${JWT_SECRET:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}"
+  secret: "${JWT_SECRET}"
+
+app:
+  # Demo accounts and sample records; keep off outside local demos
+  seed-demo-data: ${SEED_DEMO_DATA:false}
+  demo-account-password: ${DEMO_ACCOUNT_PASSWORD:}
 
 internal:
   service:
-    key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
+    key: "${INTERNAL_SERVICE_KEY}"
 
 ai:
   service:

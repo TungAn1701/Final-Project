@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, ChevronLeft, ChevronRight, Cpu, Layers, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { ThermalFootMap } from './ThermalFootMap';
+import { PressureCurves } from './PressureCurves';
 import {
   ORDERED_SENSORS_1311,
   CAD_SPEC_FIELDS,
@@ -89,12 +90,12 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
   const isLeftStep = currentStep?.footSide === 'left';
 
   const pressures = {
-    p0: currentStep ? Number(currentStep.peakPressureP0) || 0 : 168.5,
-    p1: currentStep ? Number(currentStep.peakPressureP1) || 0 : 94.2,
-    p2: currentStep ? Number(currentStep.peakPressureP2) || 0 : 21.4,
-    p3: currentStep ? Number(currentStep.peakPressureP3) || 0 : 22.8,
-    p4: currentStep ? Number(currentStep.peakPressureP4) || 0 : 20.6,
-    p5: currentStep ? Number(currentStep.peakPressureP5) || 0 : 53.4,
+    p0: currentStep ? Number(currentStep.peakPressureP0) || 0 : 0,
+    p1: currentStep ? Number(currentStep.peakPressureP1) || 0 : 0,
+    p2: currentStep ? Number(currentStep.peakPressureP2) || 0 : 0,
+    p3: currentStep ? Number(currentStep.peakPressureP3) || 0 : 0,
+    p4: currentStep ? Number(currentStep.peakPressureP4) || 0 : 0,
+    p5: currentStep ? Number(currentStep.peakPressureP5) || 0 : 0,
   };
 
   const totalPressure = Object.values(pressures).reduce((a, b) => a + b, 0);
@@ -108,10 +109,10 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
   const mlArchClass =
     !isLeftStep ? currentStep?.archClass ?? session?.archClass ?? null : null;
 
-  const fallbackMidfootRatio =
-    totalPressure > 0 ? (pressures.p2 + pressures.p3 + pressures.p4 + pressures.p5) / totalPressure : 0.24;
-  const displayAi = mlAi != null ? Number(mlAi).toFixed(3) : Number(fallbackMidfootRatio).toFixed(3);
-  const archDiagnosis = getArchDiagnosisMeta(mlArchClass, mlAi ?? fallbackMidfootRatio);
+  // Không có bước chân và cũng không có kết quả ML thì không suy ra chỉ số vòm
+  const hasNoData = !currentStep && mlAi == null;
+  const displayAi = mlAi != null ? Number(mlAi).toFixed(3) : null;
+  const archDiagnosis = getArchDiagnosisMeta(mlArchClass, mlAi);
 
   const probs =
     !isLeftStep &&
@@ -158,7 +159,7 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
               </h3>
               {session?.id && (
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/20 text-white font-bold">
-                  {session.id}
+                  {session.title || session.id}
                 </span>
               )}
               {hasRealMl && (
@@ -188,7 +189,7 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
             <div className="flex items-center space-x-2 font-medium text-slate-700 tabular-nums">
               <span>Đang xem:</span>
               <span className="font-mono font-bold text-slate-900">
-                {isLeftStep ? 'Chân Trái (Xem trước)' : 'Chân Phải (ML 1-3-1-1)'} — Bước {selectedStepIndex + 1} /{' '}
+                {isLeftStep ? 'Chân Trái' : 'Chân Phải (ML 1-3-1-1)'} — Bước {selectedStepIndex + 1} /{' '}
                 {footsteps.length}
               </span>
               {validConfidence != null && (
@@ -270,27 +271,36 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
 
           {/* Right: ML Diagnosis + 6 Sensor Table + 7 CAD Specs */}
           <div className="md:col-span-7 space-y-4">
-            {isLeftStep ? (
+            {hasNoData ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700" role="status">
+                Lần đo này chưa có dữ liệu bước chân, nên chưa có chỉ số vòm và kết quả phân tích.
+              </div>
+            ) : isLeftStep ? (
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <div className="font-bold">Chế độ xem trước Chân Trái (Chưa chạy suy luận ML)</div>
+                  <div className="font-bold">Chân trái: chưa có kết quả AI</div>
                   <p className="text-[11px] text-amber-900/90 mt-0.5 leading-relaxed">
-                    Bộ mô hình học máy 1-3-1-1 Tam giác hiện tối ưu trực tiếp cho phần cứng <strong>Chân Phải (EU 41–43)</strong>.
-                    Chuyển sang bước Chân Phải để xem đầy đủ xác suất 3 dạng vòm và 7 thông số CAD.
+                    Bộ mô hình học máy 1-3-1-1 Tam giác hiện chỉ hỗ trợ <strong>Chân Phải (EU 41–43)</strong>.
+                    Áp lực đo được của chân trái vẫn được lưu và hiển thị đầy đủ.
                   </p>
                 </div>
+              </div>
+            ) : mlAi == null ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700" role="status">
+                Bước chân này chưa có kết quả AI. Các số bên dưới là áp lực đo được.
               </div>
             ) : (
               <div className="p-4 rounded-2xl bg-teal-50/50 border border-teal-200 space-y-2.5">
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div>
                     <span className="text-xs font-bold text-teal-900 block">
-                      {hasRealMl ? 'Chẩn Đoán Học Máy (Stage 2 • 1-3-1-1)' : 'Ước Lượng Chỉ Số Vòm (Offline)'}
+                      Chẩn Đoán Học Máy (Stage 2 • 1-3-1-1)
                     </span>
                     <div className="flex items-baseline flex-wrap gap-2 mt-1">
+                      <span className="text-xs font-bold text-slate-600">Chỉ số vòm</span>
                       <span className="text-2xl font-extrabold font-mono text-slate-900 tabular-nums">
-                        AI {displayAi}
+                        {displayAi}
                       </span>
                       <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold border ${archDiagnosis.badgeColor}`}>
                         {archDiagnosis.text}
@@ -416,6 +426,10 @@ export const FootPressureHeatmap = ({ isOpen, onClose, session, footsteps = [] }
                 </table>
               </div>
             </div>
+
+            {currentStep?.id && session?.id && (
+              <PressureCurves sessionId={session.id} footstepId={currentStep.id} activeSensorId={activeSensorId} />
+            )}
 
             {/* Stage 3: 7 CAD Orthotic Insole Design Specifications */}
             {cadSpec && (

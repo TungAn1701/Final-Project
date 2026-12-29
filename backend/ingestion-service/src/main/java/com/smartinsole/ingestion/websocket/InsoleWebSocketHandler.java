@@ -9,7 +9,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.*;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
-import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
@@ -33,23 +32,11 @@ public class InsoleWebSocketHandler extends AbstractWebSocketHandler {
         return sessionId + "_" + (footSide != null ? footSide : "right");
     }
 
-    private String extractQueryParam(URI uri, String paramName, String defaultValue) {
-        if (uri == null || uri.getQuery() == null) return defaultValue;
-        for (String pair : uri.getQuery().split("&")) {
-            String[] kv = pair.split("=");
-            if (kv.length == 2 && kv[0].equalsIgnoreCase(paramName)) {
-                return kv[1];
-            }
-        }
-        return defaultValue;
-    }
-
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        String sessionId = extractQueryParam(session.getUri(), "session_id", session.getId());
-        String footSide = extractQueryParam(session.getUri(), "foot_side", "right");
-        session.getAttributes().put("session_id", sessionId);
-        session.getAttributes().put("foot_side", footSide);
+        // Set by WebSocketSessionHandshakeInterceptor after the ownership check; never re-read from the URL
+        String sessionId = (String) session.getAttributes().get("session_id");
+        String footSide = (String) session.getAttributes().get("foot_side");
         if (session.getId() != null) {
             String ownerKey = buildOwnerKey(sessionId, footSide);
             String existingOwner = activeSessionOwners.putIfAbsent(ownerKey, session.getId());

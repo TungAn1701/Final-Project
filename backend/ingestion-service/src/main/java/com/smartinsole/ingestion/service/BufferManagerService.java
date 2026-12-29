@@ -4,10 +4,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartinsole.common.constants.SensorConstants;
 import com.smartinsole.common.dto.FSRSampleDto;
 import com.smartinsole.common.dto.FootstepRawDataDto;
+import com.smartinsole.common.queue.SessionStepQueue;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -28,16 +31,19 @@ import java.util.concurrent.Executors;
 public class BufferManagerService {
 
     public static final String REDIS_BUFFER_META_PREFIX = "insole:buffer:";
-    public static final String REDIS_FOOTSTEP_QUEUE_KEY = "insole:queue:footsteps";
     public static final Duration BUFFER_TTL = Duration.ofMinutes(15);
     public static final int MAX_ACTIVE_BUFFERS = 1000;
-    public static final long MAX_FOOTSTEP_QUEUE_SIZE = 1000L;
+    private static final long KEEP_ALIVE_INTERVAL_MS = 30_000L;
+    private static final RedisScript<Long> APPEND_STEP =
+            new DefaultRedisScript<>(SessionStepQueue.APPEND_STEP_LUA, Long.class);
+    private static final RedisScript<Long> KEEP_ALIVE =
+            new DefaultRedisScript<>(SessionStepQueue.KEEP_ALIVE_LUA, Long.class);
 
     @Value("${customer.service.url:http://localhost:8082}")
     private String customerServiceUrl;
 
-    @Value("${internal.service.key:smart-insole-internal-service-secret}")
-    private String internalServiceKey = "smart-insole-internal-service-secret";
+    @Value("${internal.service.key}")
+    private String internalServiceKey;
 
     private final RestTemplate restTemplate;
     private final StringRedisTemplate redisTemplate;
@@ -72,6 +78,7 @@ public class BufferManagerService {
         final List<FSRSampleDto> currentSamples = new ArrayList<>();
         int consecutiveLowCount = 0;
         volatile long lastUpdatedMs = System.currentTimeMillis();
+        long keptAliveMs = System.currentTimeMillis();
 
         SessionBuffer(String sessionId, String footSide) {
             this.sessionId = sessionId;
@@ -147,20 +154,44 @@ public class BufferManagerService {
         }
     }
 
-    public boolean pushStepToRedisQueue(FootstepRawDataDto step) {
+    /** Appends the step to its session's waiting list; customer-service stores the whole session when it ends. */
+    public boolean holdStepInRedis(FootstepRawDataDto step) {
         if (redisTemplate == null || step == null) {
             return false;
         }
         try {
-            String payload = objectMapper.writeValueAsString(step);
-            redisTemplate.opsForList().leftPush(REDIS_FOOTSTEP_QUEUE_KEY, payload);
-            redisTemplate.opsForList().trim(REDIS_FOOTSTEP_QUEUE_KEY, 0, MAX_FOOTSTEP_QUEUE_SIZE - 1);
-            log.debug("Queued footstep {} for session {} into Redis list {}",
-                    step.getStepId(), step.getSessionId(), REDIS_FOOTSTEP_QUEUE_KEY);
+            long now = System.currentTimeMillis();
+            redisTemplate.execute(
+                    APPEND_STEP,
+                    List.of(SessionStepQueue.stepsKey(step.getSessionId()), SessionStepQueue.PENDING_KEY),
+                    step.getSessionId(),
+                    objectMapper.writeValueAsString(step),
+                    String.valueOf(now),
+                    String.valueOf(now + SessionStepQueue.IDLE_TIMEOUT.toMillis()));
             return true;
         } catch (Exception e) {
-            log.warn("Failed to push footstep to Redis queue: {}", e.getMessage());
+            log.warn("Could not hold footstep {} of session {} in Redis: {}",
+                    step.getStepId(), step.getSessionId(), e.getMessage());
             return false;
+        }
+    }
+
+    /** While samples keep arriving the person is still connected, so a long pause must not end the session. */
+    private void keepSessionAlive(SessionBuffer buf) {
+        long now = System.currentTimeMillis();
+        if (redisTemplate == null || now - buf.keptAliveMs < KEEP_ALIVE_INTERVAL_MS) {
+            return;
+        }
+        buf.keptAliveMs = now;
+        try {
+            redisTemplate.execute(
+                    KEEP_ALIVE,
+                    List.of(SessionStepQueue.PENDING_KEY),
+                    buf.sessionId,
+                    String.valueOf(now),
+                    String.valueOf(now + SessionStepQueue.IDLE_TIMEOUT.toMillis()));
+        } catch (Exception e) {
+            log.debug("Session keep-alive skipped: {}", e.getMessage());
         }
     }
 
@@ -168,19 +199,14 @@ public class BufferManagerService {
         String side = footSide != null ? footSide : "right";
         String key = sessionId + "_" + side;
         buffers.remove(key);
-        if (redisTemplate != null) {
-            try {
-                redisTemplate.delete(buildRedisMetaKey(sessionId, side));
-            } catch (Exception e) {
-                log.debug("Redis buffer delete skipped: {}", e.getMessage());
-            }
-        }
+        // Step numbering stays in Redis until BUFFER_TTL so a reconnect continues it instead of restarting at 1
         log.info("Evicted gait buffer for session: {} ({})", sessionId, side);
     }
 
     public Optional<FootstepRawDataDto> processSample(String sessionId, String footSide, FSRSampleDto sample) {
         SessionBuffer buf = getBuffer(sessionId, footSide);
         synchronized (buf) {
+            keepSessionAlive(buf);
             double totalP = sample.getTotalPressure();
 
             if (buf.currentPhase == GaitPhase.SWING_PHASE) {
@@ -220,6 +246,7 @@ public class BufferManagerService {
 
                         FootstepRawDataDto step = FootstepRawDataDto.builder()
                                 .sessionId(buf.sessionId)
+                                .stepUid(UUID.randomUUID().toString())
                                 .stepId(buf.currentStepId)
                                 .footSide(buf.footSide)
                                 .samplingRateHz(SensorConstants.DEFAULT_SAMPLING_RATE_HZ)
@@ -232,9 +259,10 @@ public class BufferManagerService {
                         log.info("Footstep {} segmented: {} samples, {} ms for session {}",
                                 step.getStepId(), count, step.getDurationMs(), sessionId);
 
-                        // Publish step to Redis queue & persist into Customer Session history
-                        pushStepToRedisQueue(step);
-                        saveStepToCustomerSession(step);
+                        // Held in Redis until the session ends; stored directly only when Redis is unavailable
+                        if (!holdStepInRedis(step)) {
+                            saveStepToCustomerSession(step);
+                        }
 
                         return Optional.of(step);
                     } else {
@@ -256,11 +284,13 @@ public class BufferManagerService {
                 HttpHeaders headers = new HttpHeaders();
                 headers.setContentType(MediaType.APPLICATION_JSON);
                 headers.set("X-Internal-Service-Key", internalServiceKey);
-                HttpEntity<FootstepRawDataDto> entity = new HttpEntity<>(step, headers);
-                restTemplate.postForObject(url, entity, Object.class);
-                log.debug("Saved footstep {} to customer session {}", step.getStepId(), step.getSessionId());
+                restTemplate.postForObject(url, new HttpEntity<>(step, headers), Object.class);
             } catch (Exception e) {
-                log.debug("Could not record step to customer session (session might be standalone): {}", e.getMessage());
+                // Redis may have recovered while customer-service was failing
+                if (!holdStepInRedis(step)) {
+                    log.error("Footstep {} of session {} is lost: customer-service and Redis are both unavailable: {}",
+                            step.getStepId(), step.getSessionId(), e.getMessage());
+                }
             }
         });
     }

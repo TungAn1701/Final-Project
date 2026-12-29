@@ -155,13 +155,13 @@ public class UserAuthController {
                     .body(Map.of("message", "Tên đăng nhập này đã được sử dụng. Vui lòng chọn tên khác."));
         }
 
-        if (isPhone && customerRepository.findByPhoneNumber(contact).isPresent()) {
+        // Only an existing login account blocks sign-up. A profile created by the clinic does not, and it is
+        // not linked here either: the contact is unverified, so linking would expose that person's medical data.
+        if (userRepository.existsAccountByContact(contact)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("message", "Số điện thoại này đã được đăng ký tài khoản."));
-        }
-        if (isEmail && customerRepository.findByEmail(contact).isPresent()) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("message", "Địa chỉ Email này đã được đăng ký tài khoản."));
+                    .body(Map.of("message", isPhone
+                            ? "Số điện thoại này đã được đăng ký tài khoản."
+                            : "Địa chỉ Email này đã được đăng ký tài khoản."));
         }
 
         String customerId = "CUST-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();

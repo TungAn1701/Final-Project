@@ -12,11 +12,10 @@ import java.nio.charset.StandardCharsets;
 @Component
 public class JwtProvider {
 
-    @Value("${jwt.secret:SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}")
+    @Value("${jwt.secret}")
     private String jwtSecret;
 
     public JwtProvider() {
-        this.jwtSecret = "SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!";
     }
 
     public JwtProvider(String jwtSecret) {

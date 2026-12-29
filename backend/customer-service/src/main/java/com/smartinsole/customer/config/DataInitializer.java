@@ -9,7 +9,10 @@ import com.smartinsole.customer.repository.CustomerRepository;
 import com.smartinsole.customer.repository.FootstepMeasurementRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
 import com.smartinsole.customer.repository.UserRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -18,7 +21,9 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+@Slf4j
 @Configuration
+@ConditionalOnProperty(name = "app.seed-demo-data", havingValue = "true")
 public class DataInitializer {
 
     @Bean
@@ -27,7 +32,8 @@ public class DataInitializer {
             UserRepository userRepository,
             GaitSessionRepository sessionRepository,
             FootstepMeasurementRepository footstepRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            @Value("${app.demo-account-password:}") String demoPassword
     ) {
         return args -> {
             // 1. Seed initial clinical patient records if empty
@@ -101,6 +107,7 @@ public class DataInitializer {
                             .validStepCount(3)
                             .status("COMPLETED")
                             .sensorLayout(SensorConstants.SENSOR_LAYOUT_NAME)
+                            .dataSource("SIMULATED")
                             .analysisStatus("ANALYZED")
                             .archClass(2)
                             .archLabel("Bàn chân bẹt (Pes Planus)")
@@ -166,6 +173,7 @@ public class DataInitializer {
                             .validStepCount(3)
                             .status("COMPLETED")
                             .sensorLayout(SensorConstants.SENSOR_LAYOUT_NAME)
+                            .dataSource("SIMULATED")
                             .analysisStatus("ANALYZED")
                             .archClass(1)
                             .archLabel("Vòm bàn chân bình thường (Normal Arch)")
@@ -224,12 +232,16 @@ public class DataInitializer {
                 });
             }
 
+            if (demoPassword.length() < 8) {
+                log.warn("DEMO_ACCOUNT_PASSWORD is missing or shorter than 8 characters: demo accounts were not created");
+                return;
+            }
             // 3. Seed default system accounts with BCrypt-hashed passwords (min 8 chars)
             seedAccountIfMissing(
                     userRepository,
                     passwordEncoder,
                     "admin",
-                    "password123",
+                    demoPassword,
                     "ADMIN",
                     "Quản trị viên Hệ thống (Admin)",
                     null
@@ -238,7 +250,7 @@ public class DataInitializer {
                     userRepository,
                     passwordEncoder,
                     "dr_nguyen",
-                    "password123",
+                    demoPassword,
                     "CLINICIAN",
                     "BS. Nguyễn Văn An",
                     null
@@ -247,7 +259,7 @@ public class DataInitializer {
                     userRepository,
                     passwordEncoder,
                     "tech_tran",
-                    "password123",
+                    demoPassword,
                     "TECHNICIAN",
                     "KTV. Trần Quốc Bảo",
                     null
@@ -256,7 +268,7 @@ public class DataInitializer {
                     userRepository,
                     passwordEncoder,
                     "patient_le",
-                    "password123",
+                    demoPassword,
                     "CUSTOMER",
                     "Khách hàng: Lê Hoàng Nam",
                     "CUST-8801"
@@ -265,7 +277,7 @@ public class DataInitializer {
                     userRepository,
                     passwordEncoder,
                     "customer",
-                    "password123",
+                    demoPassword,
                     "CUSTOMER",
                     "Khách hàng: Lê Hoàng Nam",
                     "CUST-8801"

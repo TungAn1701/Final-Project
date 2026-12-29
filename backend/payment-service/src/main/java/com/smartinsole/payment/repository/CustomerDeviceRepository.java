@@ -12,4 +12,5 @@ public interface CustomerDeviceRepository extends JpaRepository<CustomerDeviceEn
     List<CustomerDeviceEntity> findByCustomerIdOrderByCreatedAtDesc(String customerId);
     boolean existsBySensorCode(String sensorCode);
     Optional<CustomerDeviceEntity> findBySensorCode(String sensorCode);
+    List<CustomerDeviceEntity> findByOrderCode(String orderCode);
 }

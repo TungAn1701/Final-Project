@@ -3,7 +3,7 @@ import { buildRealistic1311Samples } from '../constants/sensorLayout1311';
 /**
  * Real-time 50Hz WebSocket client for /ws/sensor-stream (via API Gateway -> ingestion-service).
  * Streams 6-channel Strategy 1-3-1-1 FSRSampleDto frames authenticated by JWT and receives
- * step_segmented acknowledgments (which trigger real 3-stage ML inference on customer-service -> ai-service).
+ * step_segmented acknowledgments. Steps are analysed and stored after the session is completed.
  */
 export function streamSimulatedFootstepViaWebSocket({
   sessionId,
@@ -86,10 +86,6 @@ export function streamSimulatedFootstepViaWebSocket({
         ts += 4 * 20 + 120;
       }
 
-      setTimeout(() => {
-        clearTimeout(guardTimer);
-        finish(true);
-      }, 600);
     };
 
     ws.onmessage = (evt) => {
@@ -97,6 +93,11 @@ export function streamSimulatedFootstepViaWebSocket({
         const msg = JSON.parse(evt.data);
         if (msg?.event === 'step_segmented') {
           segmentedSteps += 1;
+          // The server confirms a step once it is held safely, so close only after the last one
+          if (segmentedSteps === stepCount) {
+            clearTimeout(guardTimer);
+            finish(true);
+          }
         }
       } catch {
         // Ignore malformed messages

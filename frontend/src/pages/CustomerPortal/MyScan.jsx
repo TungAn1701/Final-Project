@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
 import { sessionApi } from '../../api/sessionApi';
-import { aiApi } from '../../api/aiApi';
+import { scanHistory } from '../../api/scanHistory';
 import { paymentApi } from '../../api/paymentApi';
 import { streamSimulatedFootstepViaWebSocket } from '../../api/sensorWsClient';
 import {
@@ -14,10 +14,10 @@ import {
   ORDERED_SENSORS_1311,
   CAD_SPEC_FIELDS,
   normalizeCadSpec,
-  buildRealistic1311Samples,
 } from '../../constants/sensorLayout1311';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import { ThermalFootMap } from '../../components/Biomechanical/ThermalFootMap';
+import { ScanHistoryList, SimulatedBadge } from '../../components/CustomerPortal/ScanHistoryList';
 import { InsolePromoCard } from '../../components/CustomerPortal/InsolePromoCard';
 import { FootSelfCheckCard } from '../../components/CustomerPortal/FootSelfCheckCard';
 import {
@@ -30,11 +30,8 @@ import {
   ArrowLeft,
   Sparkles,
   ShoppingBag,
-  Bluetooth,
-  BatteryCharging,
   KeyRound,
   Crosshair,
-  Infinity as InfinityIcon,
 } from 'lucide-react';
 
 const SCANNER_SENSOR_POINTS = ORDERED_SENSORS_1311.map((s) => ({
@@ -46,7 +43,7 @@ const SCAN_MODES = [
   {
     id: 'right',
     label: 'Chân Phải (Chuẩn ML)',
-    desc: 'Đo thật & suy luận ML 1-3-1-1 Tam giác (EU 41–43)',
+    desc: 'Suy luận ML theo sơ đồ 1-3-1-1 Tam giác (EU 41–43)',
     badge: 'Mặc định',
   },
   {
@@ -77,17 +74,17 @@ export const MyScan = () => {
   const [selectedSensorId, setSelectedSensorId] = useState(
     () => verificationStore.getSensorsByCustomerId(customerId)[0]?.id || ''
   );
-  const [myTickets, setMyTickets] = useState(() =>
-    verificationStore.getTicketsByCustomer(customerId)
-  );
+  // Scans stored on the server, newest first; null = could not be loaded
+  const [scans, setScans] = useState([]);
+  const [latestScan, setLatestScan] = useState(null);
 
   // Scan configuration & BLE telemetry state (default 'right' matching real 1-3-1-1 hardware)
   const [scanMode, setScanMode] = useState('right'); // 'right' | 'left'
-  const [scanStage, setScanStage] = useState('idle'); // 'idle' | 'calibrating' | 'measuring'
+  const [scanStage, setScanStage] = useState('idle'); // 'idle' | 'calibrating' | 'measuring' | 'analyzing'
   const [calibrationCountdown, setCalibrationCountdown] = useState(3);
   const [measureProgress, setMeasureProgress] = useState(0);
   const [scanFeedback, setScanFeedback] = useState(null);
-  const [justScannedTicket, setJustScannedTicket] = useState(null);
+  const [justScanned, setJustScanned] = useState(null);
 
   // Inline Serial Activation form
   const [showSerialForm, setShowSerialForm] = useState(false);
@@ -114,15 +111,28 @@ export const MyScan = () => {
 
   const refreshMyData = useCallback(() => {
     const sensors = verificationStore.getSensorsByCustomerId(customerId);
-    const tickets = verificationStore.getTicketsByCustomer(customerId);
     setMySensors(sensors);
-    setMyTickets(tickets);
     if (sensors.length > 0) {
       setSelectedSensorId((prev) =>
         sensors.some((s) => s.id === prev) ? prev : sensors[0].id
       );
     }
   }, [customerId]);
+
+  const loadScans = useCallback(async () => {
+    try {
+      const list = await scanHistory.listForCustomer(customerId);
+      setScans(list);
+      const latest = list.find((scan) => scan.resultSummary.steps > 0);
+      setLatestScan(latest ? await scanHistory.withFootsteps(latest) : null);
+    } catch {
+      setScans(null);
+    }
+  }, [customerId]);
+
+  useEffect(() => {
+    loadScans();
+  }, [loadScans]);
 
   useEffect(() => {
     let mounted = true;
@@ -168,11 +178,6 @@ export const MyScan = () => {
     ? activeSensor.shortCode || getSensorShortCode(activeSensor.sensorCode)
     : '---';
 
-  // Deterministic realistic battery levels per sensor serial
-  const serialSeed = Number(String(activeShortCode).replace(/\D/g, '')) || 8801;
-  const leftBatteryPct = 82 + (serialSeed % 17);
-  const rightBatteryPct = 80 + ((serialSeed + 5) % 18);
-
   const profile = {
     id: customerData?.id || customerId,
     fullName:
@@ -185,7 +190,6 @@ export const MyScan = () => {
     heightCm: Number(customerData?.heightCm || 170.0),
   };
 
-  const consumedScans = myTickets.filter((t) => t.status === 'CONSUMED');
   const isBusy = scanStage !== 'idle';
 
   const handleManualActivate = async (e) => {
@@ -236,7 +240,7 @@ export const MyScan = () => {
     setShowSerialForm(false);
     setScanFeedback({
       type: 'success',
-      message: `${localRes.message} Thiết bị đã kết nối BLE và sẵn sàng hiệu chuẩn.`,
+      message: `${localRes.message} Bạn có thể bắt đầu quét.`,
     });
   };
 
@@ -282,12 +286,12 @@ export const MyScan = () => {
     const t5 = setTimeout(async () => {
       setMeasureProgress(100);
 
-      const newSessionId = `SESS-${Date.now().toString().slice(-6)}`;
+      const newSessionId = `SESS-${Date.now()}`;
       const modeLabel =
         scanMode === 'left' ? 'Chân Trái (1-3-1-1)' : 'Chân Phải (1-3-1-1)';
 
       const weightScale = Math.max(0.8, Math.min(1.25, (Number(profile.weightKg) || 70) / 70));
-      const measuredRightPressures = {
+      const measuredPressures = {
         p0: Number(((162 + Math.random() * 16) * weightScale).toFixed(1)),
         p1: Number(((91 + Math.random() * 14) * weightScale).toFixed(1)),
         p2: Number(((17 + Math.random() * 6) * weightScale).toFixed(1)),
@@ -296,192 +300,92 @@ export const MyScan = () => {
         p5: Number(((16 + Math.random() * 38) * weightScale).toFixed(1)),
       };
 
-      let sessionCreated = false;
       try {
-        await sessionApi.createSession({
+        const session = await sessionApi.createSession({
           id: newSessionId,
           customerId: profile.id,
-          deviceMac: activeSensor?.deviceMac || 'E4:65:B8:00:00:00',
+          deviceMac: activeSensor?.deviceMac || null,
           activityType: 'walking',
           status: 'RECORDING',
+          dataSource: 'SIMULATED',
           sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
           notes: `Đo ${modeLabel} trên Thiết bị #${activeShortCode} (Sơ đồ 1-3-1-1 Tam giác)`,
         });
-        sessionCreated = true;
-      } catch {
-        // Offline graceful completion
-      }
-
-      // Stream 50Hz 6-channel Strategy 1-3-1-1 frames for Right Foot (real ML inference)
-      let mlAnalysis = null;
-      if (scanMode !== 'left') {
-        try {
-          const jwtToken = localStorage.getItem('insole_access_token');
-          const wsRes = await streamSimulatedFootstepViaWebSocket({
-            sessionId: newSessionId,
-            footSide: 'right',
-            token: jwtToken,
-            peakPressures: measuredRightPressures,
-            stepCount: 3,
-          });
-          if (sessionCreated && wsRes?.connected) {
-            await new Promise((r) => setTimeout(r, 450));
-            const analysis = await sessionApi.getSessionAnalysis(newSessionId);
-            if (analysis && analysis.archIndexPredicted != null) {
-              mlAnalysis = analysis;
-            }
-            await sessionApi.completeSession(newSessionId).catch(() => {});
-          }
-        } catch {
-          // Try direct AI endpoint fallback below
-        }
-
-        // Direct AI inference fallback if WebSocket/session persistence wasn't active
-        if (!mlAnalysis) {
-          try {
-            const samples = buildRealistic1311Samples(measuredRightPressures, 32, 50);
-            const directPred = await aiApi.predictStep({
-              samples,
-              fsHz: 50.0,
-              footSide: 'right',
-              shoeSizeEu: profile.shoeSizeEu,
-              weightKg: profile.weightKg,
-              heightCm: profile.heightCm,
-            });
-            if (directPred && directPred.arch_index_predicted != null) {
-              mlAnalysis = directPred;
-            }
-          } catch {
-            // Offline graceful fallback handled in verificationStore
-          }
-        }
-      }
-
-      const check = verificationStore.recordUnlimitedScan({
-        customerId: profile.id,
-        customerName: profile.fullName,
-        selectedSensor: activeSensor,
-        sessionId: newSessionId,
-        scanMode,
-        weightKg: profile.weightKg,
-        measuredRightPressures,
-        mlAnalysis,
-      });
-
-      setScanStage('idle');
-      setMeasureProgress(0);
-      refreshMyData();
-
-      if (check.valid && check.consumedTicket) {
-        const srcNote =
-          check.consumedTicket.resultSummary?.analysisSource === 'ML_BACKEND'
-            ? ' Đã suy luận thành công qua mô hình ML 3 giai đoạn (1-3-1-1) và xuất 7 thông số CAD.'
-            : scanMode === 'left'
-            ? ' Đang ở chế độ xem trước Chân Trái (chưa chạy suy luận ML).'
-            : ' Đã lưu kết quả (chế độ ước lượng offline).';
-        setJustScannedTicket(check.consumedTicket);
-        setScanFeedback({
-          type: 'success',
-          message: `Hiệu chuẩn & đo ${modeLabel} hoàn tất trên Thiết bị #${activeShortCode}!${srcNote}`,
-          ticket: check.consumedTicket,
+        const { segmentedSteps } = await streamSimulatedFootstepViaWebSocket({
+          sessionId: newSessionId,
+          footSide: scanMode,
+          token: localStorage.getItem('insole_access_token'),
+          peakPressures: measuredPressures,
+          stepCount: 3,
         });
+        const completed = await sessionApi.completeSession(newSessionId);
+        if (segmentedSteps === 0) {
+          throw new Error('no footstep reached the server');
+        }
+
+        setScanStage('analyzing');
+        const record = await scanHistory.waitForResult({ ...session, ...completed });
+        await loadScans();
+        if (record) {
+          setJustScanned(record);
+          setScanFeedback({
+            type: 'success',
+            message: record.resultSummary.analyzed
+              ? `Đã đo ${modeLabel} trên Thiết bị #${activeShortCode}: ${record.resultSummary.steps} bước chân, AI đã phân tích xong.`
+              : `Đã lưu ${record.resultSummary.steps} bước ${modeLabel} trên Thiết bị #${activeShortCode}. ${record.resultSummary.archType}.`,
+            saved: true,
+          });
+        } else {
+          setScanFeedback({
+            type: 'success',
+            message: 'Máy chủ đã nhận đủ bước chân và vẫn đang phân tích. Kết quả sẽ có trong lịch sử đo sau ít phút.',
+          });
+        }
+      } catch (err) {
+        setScanFeedback({
+          type: 'error',
+          message:
+            err?.response?.data?.message ||
+            'Lần đo này chưa hoàn tất vì không kết nối được máy chủ. Vui lòng thử lại.',
+        });
+      } finally {
+        setScanStage('idle');
+        setMeasureProgress(0);
       }
     }, 3650);
 
     timersRef.current = [t1, t2, t3, t4, t5];
   };
 
-  const handleOpenHeatmap = (ticket) => {
-    const summary = ticket?.resultSummary;
-    const rightP = summary?.rightPressures || summary?.pressures;
-    const leftP = summary?.leftPressures;
-    const devShort = getSensorShortCode(ticket?.sensorCode || activeSensor?.sensorCode);
-    setActiveHeatmapSession({
-      id: `Kết quả quét 1-3-1-1 • Thiết bị #${devShort}`,
-      symmetryPct: summary?.symmetryPct ?? null,
-      archClass: summary?.archClass ?? null,
-      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-      probHighArch: summary?.probHighArch ?? null,
-      probNormalArch: summary?.probNormalArch ?? null,
-      probFlatFoot: summary?.probFlatFoot ?? null,
-      flatFootScreening: summary?.flatFootScreening ?? null,
-      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-    });
-    const steps = [];
-    const effectiveSide = summary?.scanMode === 'left' || scanMode === 'left' ? 'left' : 'right';
-    if (effectiveSide === 'left' && leftP) {
-      steps.push({
-        durationMs: 635,
-        footSide: 'left',
-        peakPressureP0: leftP.p0,
-        peakPressureP1: leftP.p1,
-        peakPressureP2: leftP.p2,
-        peakPressureP3: leftP.p3,
-        peakPressureP4: leftP.p4,
-        peakPressureP5: leftP.p5,
-      });
-    } else if (rightP) {
-      steps.push({
-        durationMs: 640,
-        footSide: 'right',
-        peakPressureP0: rightP.p0,
-        peakPressureP1: rightP.p1,
-        peakPressureP2: rightP.p2,
-        peakPressureP3: rightP.p3,
-        peakPressureP4: rightP.p4,
-        peakPressureP5: rightP.p5,
-        archClass: summary?.archClass ?? null,
-        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
-        probHighArch: summary?.probHighArch ?? null,
-        probNormalArch: summary?.probNormalArch ?? null,
-        probFlatFoot: summary?.probFlatFoot ?? null,
-        flatFootScreening: summary?.flatFootScreening ?? null,
-        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
-      });
+  const handleOpenHeatmap = async (scan) => {
+    let record = scan;
+    try {
+      record = await scanHistory.withFootsteps(scan);
+    } catch {
+      setScanFeedback({ type: 'error', message: 'Không tải được dữ liệu của lần đo này. Vui lòng thử lại.' });
+      return;
     }
-    setActiveFootsteps(steps);
+    setActiveHeatmapSession({ ...record.session, title: `${record.id} • ${record.deviceName}` });
+    setActiveFootsteps(record.footsteps);
     setIsHeatmapOpen(true);
   };
 
-  const displayTicket = justScannedTicket || consumedScans[0];
-  const currentResult = displayTicket?.resultSummary || {
-    sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
-    analysisSource: 'ML_BACKEND',
-    scanMode: 'right',
-    archClass: 2,
-    archIndex: 0.304,
-    archIndexPredicted: 0.304,
-    leftArchIndex: null,
-    rightArchIndex: 0.304,
-    symmetryPct: null,
-    archType: 'Bàn chân bẹt (Pes Planus)',
-    probHighArch: 0.03,
-    probNormalArch: 0.11,
-    probFlatFoot: 0.86,
-    flatFootScreening: true,
-    archSupportMm: 18.3,
-    tpuHardness: 'Shore 69.6A (Vòm)',
-    heelCup: 'Chén gót 13.2 mm',
-    cadInsoleSpec: {
-      archHeightMm: 18.3,
-      heelWedgeDeg: 5.46,
-      heelCupDepthMm: 13.24,
-      metaDomeMm: 0.07,
-      shoreArchA: 69.6,
-      shoreHeelA: 49.7,
-      shoreForeA: 41.9,
-    },
-    peakKpa: 168.5,
-    steps: 3,
-    pressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
-    leftPressures: { p0: 162.0, p1: 91.0, p2: 19.5, p3: 20.1, p4: 18.8, p5: 49.0 },
-    rightPressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
+  const handleSelectScan = async (scan) => {
+    try {
+      setLatestScan(await scanHistory.withFootsteps(scan));
+      setJustScanned(null);
+    } catch {
+      setScanFeedback({ type: 'error', message: 'Không tải được dữ liệu của lần đo này. Vui lòng thử lại.' });
+    }
   };
-  const currentCadSpec = normalizeCadSpec(currentResult.cadInsoleSpec);
 
-  const rightPressures = currentResult.rightPressures || currentResult.pressures;
-  const leftPressures = currentResult.leftPressures || rightPressures;
-  const activeBatteryPct = scanMode === 'left' ? leftBatteryPct : rightBatteryPct;
+  const displayScan = justScanned || latestScan;
+  const hasResult = Boolean(displayScan);
+  const currentResult = displayScan?.resultSummary || null;
+  const currentCadSpec = normalizeCadSpec(currentResult?.cadInsoleSpec);
+  // While scanning show the chosen foot, otherwise the foot that was really measured
+  const mapSide = isBusy || !currentResult ? scanMode : currentResult.footSide;
+  const mapPressures = (!isBusy && currentResult?.pressures) || { p0: 0, p1: 0, p2: 0, p3: 0, p4: 0, p5: 0 };
 
   return (
     <div className="space-y-6">
@@ -499,22 +403,15 @@ export const MyScan = () => {
           <div>
             <span className="inline-flex items-center space-x-1.5 text-xs font-bold text-teal-700">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Trạm Quét Áp Lực Bàn Chân 1-3-1-1 (BLE 50 Hz)</span>
+              <span>Trạm Quét Áp Lực Bàn Chân 1-3-1-1 (50 Hz)</span>
             </span>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-              Hiệu Chuẩn &amp; Quét Cảm Biến Trực Tiếp
+              Hiệu Chuẩn &amp; Quét Áp Lực Bàn Chân
             </h1>
           </div>
         </div>
 
         <div className="flex items-center flex-wrap gap-2.5">
-          <div className="px-4 py-2 rounded-2xl bg-white border border-emerald-200 flex items-center space-x-2 shadow-2xs">
-            <InfinityIcon className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-            <span className="text-xs font-extrabold text-emerald-800">
-              Quét không giới hạn
-            </span>
-          </div>
-
           <button
             type="button"
             onClick={() => {
@@ -595,7 +492,7 @@ export const MyScan = () => {
                 Thiết Lập Thiết Bị &amp; Hiệu Chuẩn Điểm 0
               </h2>
               <p className="text-xs text-slate-500">
-                Kiểm tra BLE, chọn bàn chân đo (Phải / Trái) và hiệu chuẩn trước khi bước đi
+                Chọn thiết bị, chọn bàn chân đo (Phải / Trái) và hiệu chuẩn trước khi bước đi
               </p>
             </div>
           </div>
@@ -684,22 +581,10 @@ export const MyScan = () => {
                 </div>
               )}
 
-              {/* BLE & Battery Telemetry Strip */}
+              {/* Nguồn dữ liệu của nút quét: áp lực mẫu, chưa đọc từ cảm biến */}
               {activeSensor && (
-                <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center space-x-2 text-sky-900 font-bold">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <Bluetooth className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                    <span>BLE 5.0 Đã kết nối • 50 Hz</span>
-                  </div>
-                  <div className="flex items-center space-x-2 text-[11px] font-mono font-bold text-slate-700">
-                    <span className="inline-flex items-center space-x-1 text-emerald-700">
-                      <BatteryCharging className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        Pin ({scanMode === 'left' ? 'Chân Trái' : 'Chân Phải'}) {activeBatteryPct}%
-                      </span>
-                    </span>
-                  </div>
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                  <strong>Dữ liệu mô phỏng.</strong> Nút quét trên web tạo tín hiệu áp lực mẫu 50 Hz theo sơ đồ 1-3-1-1, chưa đọc từ cảm biến thật.
                 </div>
               )}
             </div>
@@ -712,7 +597,7 @@ export const MyScan = () => {
                     2. Chế độ bàn chân cần đo (Sơ đồ 1-3-1-1)
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
-                    Phần cứng thật: Chân Phải EU 41–43
+                    Mô hình hỗ trợ: Chân Phải EU 41–43
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -748,7 +633,7 @@ export const MyScan = () => {
                 {scanMode === 'left' && (
                   <div className="p-2.5 rounded-xl bg-amber-50/90 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
                     <span>
-                      Chế độ Chân Trái: Mô hình ML 1-3-1-1 hiện chỉ suy luận trực tiếp trên phần cứng Chân Phải (EU 41–43).
+                      Chế độ Chân Trái: Mô hình ML 1-3-1-1 hiện chỉ suy luận cho Chân Phải (EU 41–43).
                     </span>
                     <button
                       type="button"
@@ -797,13 +682,15 @@ export const MyScan = () => {
                   {scanStage === 'calibrating' ? (
                     <Crosshair className="w-5 h-5 animate-pulse" aria-hidden="true" />
                   ) : (
-                    <Activity className={`w-5 h-5 ${scanStage === 'measuring' ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <Activity className={`w-5 h-5 ${scanStage !== 'idle' ? 'animate-spin' : ''}`} aria-hidden="true" />
                   )}
                   <span>
                     {scanStage === 'calibrating'
                       ? `Đang hiệu chuẩn điểm 0 (${calibrationCountdown}s) — Giữ yên bàn chân...`
                       : scanStage === 'measuring'
                       ? `Đang thu nhận áp lực 50 Hz trên Thiết bị #${activeShortCode}...`
+                      : scanStage === 'analyzing'
+                      ? 'Đang phân tích và lưu kết quả...'
                       : `Hiệu Chuẩn Điểm 0 & Bắt Đầu Quét (#${activeShortCode})`}
                   </span>
                 </button>
@@ -836,7 +723,9 @@ export const MyScan = () => {
                       <>
                         <Activity className="w-4 h-4 text-teal-600 animate-spin" />
                         <span>
-                          Pha 2/2: Đang truyền gói tin FSR 50 Hz qua WebSocket &amp; phân đoạn bước chân...
+                          {scanStage === 'analyzing'
+                            ? 'Đã đo xong. Đang phân tích và lưu kết quả...'
+                            : 'Pha 2/2: Đang truyền gói tin FSR 50 Hz qua WebSocket & phân đoạn bước chân...'}
                         </span>
                       </>
                     )}
@@ -881,7 +770,7 @@ export const MyScan = () => {
                   <div className="leading-relaxed font-medium">{scanFeedback.message}</div>
                 </div>
 
-                {scanFeedback.ticket && (
+                {scanFeedback.saved && (
                   <button
                     type="button"
                     onClick={() => navigate('/my-profile')}
@@ -901,7 +790,7 @@ export const MyScan = () => {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3.5 gap-2">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900">
-                  {scanMode === 'left'
+                  {mapSide === 'left'
                     ? 'Bản Đồ Áp Lực Bàn Chân Trái (1-3-1-1)'
                     : 'Bản Đồ Áp Lực Bàn Chân Phải (1-3-1-1)'}
                 </h2>
@@ -910,14 +799,17 @@ export const MyScan = () => {
                     ? 'Đang hiệu chuẩn áp lực nền về 0 kPa...'
                     : scanStage === 'measuring'
                     ? `Đang thu nhận tín hiệu 6 vùng trên Thiết bị #${activeShortCode}...`
-                    : `Phân bố áp lực đỉnh 6 điểm FSR (1-3-1-1) • Thiết bị #${activeShortCode}`}
+                    : hasResult
+                    ? `Phân bố áp lực đỉnh 6 điểm FSR (1-3-1-1) • ${displayScan.deviceName}`
+                    : 'Chưa có lần đo nào. Bấm quét để xem phân bố áp lực.'}
                 </p>
               </div>
               <div className="flex items-center space-x-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleOpenHeatmap(displayTicket)}
-                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition cursor-pointer"
+                  disabled={!hasResult}
+                  onClick={() => handleOpenHeatmap(displayScan)}
+                  className="disabled:opacity-50 inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition cursor-pointer"
                 >
                   <Eye className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
                   <span>Phóng to 2D</span>
@@ -935,25 +827,18 @@ export const MyScan = () => {
                   }`}
                 >
                   <ThermalFootMap
-                    pressures={
-                      scanStage === 'calibrating'
-                        ? { p0: 0, p1: 0, p2: 0, p3: 0, p4: 0, p5: 0 }
-                        : scanMode === 'left'
-                        ? leftPressures
-                        : rightPressures
-                    }
-                    footSide={scanMode === 'left' ? 'left' : 'right'}
+                    pressures={mapPressures}
+                    footSide={mapSide}
                     isScanning={isBusy}
                     className="w-full h-full"
-                    ariaLabel={`Bản đồ nhiệt áp lực bàn chân ${scanMode === 'left' ? 'trái' : 'phải'} sơ đồ 1-3-1-1`}
+                    ariaLabel={`Bản đồ nhiệt áp lực bàn chân ${mapSide === 'left' ? 'trái' : 'phải'} sơ đồ 1-3-1-1`}
                   />
                 </div>
               </div>
 
               <div className="sm:col-span-6 space-y-2.5">
                 {SCANNER_SENSOR_POINTS.map((pt) => {
-                  const activeMap = scanMode === 'left' ? leftPressures : rightPressures;
-                  const val = scanStage === 'calibrating' ? 0 : activeMap[pt.id] || 0;
+                  const val = mapPressures[pt.id] || 0;
                   const clr = getKpaColor(val);
                   return (
                     <div
@@ -968,7 +853,7 @@ export const MyScan = () => {
                         <span className="text-slate-700 font-medium">{pt.label}</span>
                       </div>
                       <span className="font-mono font-bold text-slate-900 tabular-nums">
-                        {val} kPa
+                        {hasResult && !isBusy ? `${val} kPa` : '-- kPa'}
                       </span>
                     </div>
                   );
@@ -994,19 +879,20 @@ export const MyScan = () => {
       </div>
 
       {/* EXTRACTED PARAMETERS FROM THIS SCAN */}
-      {justScannedTicket || consumedScans.length > 0 ? (
+      {hasResult ? (
         <div className="glass-card rounded-3xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
             <div className="flex items-center space-x-2.5">
               <Footprints className="w-5 h-5 text-teal-600" aria-hidden="true" />
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  {justScannedTicket
+                  {justScanned
                     ? 'Kết Quả Phân Tích Vừa Quét Được'
-                    : 'Kết Quả Phân Tích Gần Nhất Của Bạn'}
+                    : 'Kết Quả Phiên Đo Đang Xem'}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Đã tự động lưu vào hồ sơ cá nhân của bạn
+                <p className="text-xs text-slate-500 flex items-center flex-wrap gap-2">
+                  <span>Đã lưu trên máy chủ, {currentResult.steps} bước chân</span>
+                  {displayScan.simulated && <SimulatedBadge />}
                 </p>
               </div>
             </div>
@@ -1027,7 +913,7 @@ export const MyScan = () => {
                 Chỉ Số Vòm Chân (AI)
               </span>
               <span className="text-2xl font-extrabold text-teal-950 font-mono tabular-nums">
-                {currentResult.archIndex}
+                {currentResult.archIndex ?? '--'}
               </span>
               <span className="block text-xs font-bold text-teal-700 mt-1">
                 {currentResult.archType}
@@ -1039,10 +925,10 @@ export const MyScan = () => {
                 Độ Cao Đệm Nâng Vòm
               </span>
               <span className="text-2xl font-extrabold text-sky-800 font-mono tabular-nums">
-                {currentResult.archSupportMm} mm
+                {currentResult.archSupportMm ?? '--'} mm
               </span>
               <p className="text-[11px] text-slate-600 mt-1">
-                Độ cứng đề xuất: <strong>{currentResult.tpuHardness}</strong>
+                Độ cứng đề xuất: <strong>{currentResult.tpuHardness ?? '--'}</strong>
               </p>
             </div>
 
@@ -1051,10 +937,10 @@ export const MyScan = () => {
                 Đệm Giảm Chấn Gót Chân
               </span>
               <span className="text-xl font-extrabold text-slate-900 font-mono tabular-nums">
-                {currentResult.heelCup}
+                {currentResult.heelCup ?? '--'}
               </span>
               <p className="text-[11px] text-slate-600 mt-1">
-                Áp lực đỉnh: {currentResult.peakKpa} kPa • {profile.weightKg} kg
+                Áp lực đỉnh: {currentResult.peakKpa ?? '--'} kPa • {profile.weightKg} kg
               </p>
             </div>
           </div>
@@ -1066,9 +952,7 @@ export const MyScan = () => {
                   Đơn 7 Thông Số CAD In 3D Lót Giày (Stage 3 ML • Sơ đồ 1-3-1-1 Tam Giác)
                 </span>
                 <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-                  {currentResult.analysisSource === 'ML_BACKEND'
-                    ? 'Suy luận từ AI Service 1-3-1-1'
-                    : 'Ước lượng Offline'}
+                  Suy luận từ AI Service 1-3-1-1
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
@@ -1115,6 +999,13 @@ export const MyScan = () => {
       )}
 
       {/* Interactive 2D Foot Pressure Heatmap Modal */}
+      <ScanHistoryList
+        scans={scans}
+        selectedId={displayScan?.id}
+        onSelect={handleSelectScan}
+        onOpen={handleOpenHeatmap}
+      />
+
       <FootPressureHeatmap
         isOpen={isHeatmapOpen}
         onClose={() => setIsHeatmapOpen(false)}
