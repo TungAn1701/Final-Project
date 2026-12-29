@@ -8,9 +8,12 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.ReactiveValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -55,23 +58,29 @@ class RedisTokenBlacklistServiceTest {
     }
 
     @Test
-    @DisplayName("Rate limiter increments counter, sets TTL on first call, and blocks when exceeding limit")
+    @DisplayName("Atomic Lua rate limiter tracks quota, computes remaining/retryAfter, and blocks when exceeding limit")
+    @SuppressWarnings("unchecked")
     void testCheckRateLimit() {
-        when(redisTemplate.opsForValue()).thenReturn(valueOps);
-        when(valueOps.increment("auth:ratelimit:login:dr_nguyen"))
-                .thenReturn(Mono.just(1L))
-                .thenReturn(Mono.just(16L));
-        when(redisTemplate.expire(eq("auth:ratelimit:login:dr_nguyen"), any(Duration.class)))
-                .thenReturn(Mono.just(true));
+        when(redisTemplate.execute(any(RedisScript.class), eq(List.of("auth:ratelimit:login:dr_nguyen")), eq(List.of("60000"))))
+                .thenReturn(Flux.just(List.of(1L, 60000L)))
+                .thenReturn(Flux.just(List.of(16L, 42500L)));
 
-        // 1st attempt -> allowed & sets expire
-        Boolean first = service.checkRateLimit("login:dr_nguyen", 15, Duration.ofMinutes(1)).block();
-        assertTrue(Boolean.TRUE.equals(first));
-        verify(redisTemplate, times(1)).expire(eq("auth:ratelimit:login:dr_nguyen"), eq(Duration.ofMinutes(1)));
+        // 1st attempt -> allowed with 14 remaining
+        RedisTokenBlacklistService.RateLimitResult first =
+                service.evaluateRateLimit("login:dr_nguyen", 15, Duration.ofMinutes(1)).block();
+        assertNotNull(first);
+        assertTrue(first.allowed());
+        assertEquals(15L, first.limit());
+        assertEquals(14L, first.remaining());
+        assertEquals(0L, first.retryAfterSeconds());
 
-        // 16th attempt -> blocked (> 15)
-        Boolean sixteenth = service.checkRateLimit("login:dr_nguyen", 15, Duration.ofMinutes(1)).block();
-        assertFalse(Boolean.TRUE.equals(sixteenth));
+        // 16th attempt -> blocked (> 15) with Retry-After rounded up to 43s
+        RedisTokenBlacklistService.RateLimitResult sixteenth =
+                service.evaluateRateLimit("login:dr_nguyen", 15, Duration.ofMinutes(1)).block();
+        assertNotNull(sixteenth);
+        assertFalse(sixteenth.allowed());
+        assertEquals(0L, sixteenth.remaining());
+        assertEquals(43L, sixteenth.retryAfterSeconds());
     }
 
     @Test

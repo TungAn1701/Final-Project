@@ -62,64 +62,43 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
     }
   };
 
-  // Biomechanical profiles for interactive demo (100% generic product simulation, NO personal data)
+  // Biomechanical profiles for interactive demo — calibrated to Strategy 1-3-1-1 Inverted Triangle Right Foot (StepUP-P150)
   const ARCH_PROFILES = {
     FLAT: {
-      title: 'Bàn Chân Bẹt (Low Arch / Flat Foot)',
-      badge: 'Cần nâng đỡ vòm',
+      title: 'Bàn Chân Bẹt (Pes Planus • 1-3-1-1)',
+      badge: 'Cần nâng đỡ vòm & nêm gót',
       badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
       description:
-        'Vòm chân hạ thấp làm diện tích tiếp xúc tăng cao ở bờ trong. Lực dồn lệch dễ gây đau gân cơ mác và viêm cân gan chân.',
-      archIndex: '0.33',
-      archIndexStatus: 'Chỉ số vòm thấp (< 0.21 hoặc > 0.26)',
-      recomSupport: 'Đệm nâng vòm 18.0 mm',
-      recomMaterial: 'TPU 90A (Độ cứng vững cao)',
-      heatLevels: {
-        heel: '#EF4444', // 280 kPa
-        midfoot: '#F59E0B', // 160 kPa (áp lực lớn ở bờ trong)
-        metatarsal1: '#EF4444', // 290 kPa
-        metatarsal5: '#10B981', // 120 kPa
-        hallux: '#F59E0B', // 210 kPa
-      },
-      pressures: { p0: 255, p1: 195, p2: 248, p3: 120, p4: 185, p5: 82 },
+        'Cụm tam giác vòm trong (p2–p3–p4) và rìa ngoài (p5) chịu tải tăng mạnh do sụp vòm. Mô hình 1-3-1-1 khuyến nghị nâng vòm 18.3 mm kèm nêm gót trong 5.5°.',
+      archIndex: '0.30',
+      archIndexStatus: 'Chỉ số vòm AI > 0.26 (Bàn chân bẹt)',
+      recomSupport: 'Nâng vòm 18.3 mm • Nêm gót 5.5°',
+      recomMaterial: 'Vòm 69.6A • Gót 49.7A • Mũi 41.9A',
+      pressures: { p0: 167, p1: 94, p2: 19, p3: 20, p4: 19, p5: 52 },
     },
     NORMAL: {
-      title: 'Bàn Chân Bình Thường (Neutral Arch)',
+      title: 'Bàn Chân Bình Thường (Normal Arch • 1-3-1-1)',
       badge: 'Cân bằng chuẩn y khoa',
       badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
       description:
-        'Trọng lực cơ thể phân bổ đều trên 3 điểm trụ: gót chân, ức ngón cái và ức ngón út. Vòm cong tự nhiên giảm chấn hiệu quả.',
+        'Lực phân bổ hài hòa giữa gót (p0), khớp ngón cái MT1 (p1) và rìa ngoài (p5), đỉnh vòm (p3) chịu lực nhẹ giúp vòm đàn hồi tự nhiên.',
       archIndex: '0.24',
-      archIndexStatus: 'Chỉ số vòm lý tưởng (0.21 - 0.26)',
-      recomSupport: 'Đệm cân bằng giải phẫu 14.0 mm',
-      recomMaterial: 'TPU 85A (Đàn hồi êm ái)',
-      heatLevels: {
-        heel: '#F59E0B', // 220 kPa
-        midfoot: '#0EA5E9', // 60 kPa (vòm cong không đè nặng)
-        metatarsal1: '#10B981', // 180 kPa
-        metatarsal5: '#0EA5E9', // 140 kPa
-        hallux: '#10B981', // 170 kPa
-      },
-      pressures: { p0: 250, p1: 165, p2: 222, p3: 175, p4: 30, p5: 92 },
+      archIndexStatus: 'Chỉ số vòm lý tưởng (0.21 – 0.26)',
+      recomSupport: 'Nâng vòm 13.0 mm • Chén gót 13.1 mm',
+      recomMaterial: 'Vòm 59.1A • Gót 48.6A • Mũi 41.1A',
+      pressures: { p0: 170, p1: 96, p2: 19, p3: 5, p4: 12, p5: 21 },
     },
     HIGH: {
-      title: 'Bàn Chân Vòm Cao (High Arch / Cavus)',
-      badge: 'Cần giảm chấn gót & ức',
+      title: 'Bàn Chân Vòm Cao (Pes Cavus • 1-3-1-1)',
+      badge: 'Cần giảm chấn gót & MT1',
       badgeColor: 'bg-sky-100 text-sky-800 border-sky-200',
       description:
-        'Vòm chân quá cao làm diện tích tiếp xúc thu hẹp, áp lực tập trung cực lớn vào gót chân và khớp xương bàn ngón.',
-      archIndex: '0.16',
+        'Đỉnh vòm (p3) và rìa ngoài (p5) gần như không chạm đất, áp lực dồn tập trung vào gót chân (p0) và khớp ngón cái (p1).',
+      archIndex: '0.17',
       archIndexStatus: 'Chỉ số vòm cao (< 0.21)',
-      recomSupport: 'Đệm lấp đầy hõm vòm 21.0 mm',
-      recomMaterial: 'Dual-Density EVA + TPU 80A',
-      heatLevels: {
-        heel: '#DC2626', // 340 kPa (quá tải)
-        midfoot: '#E2E8F0', // 15 kPa (gần như không chạm đất)
-        metatarsal1: '#EF4444', // 310 kPa
-        metatarsal5: '#EF4444', // 280 kPa
-        hallux: '#F59E0B', // 230 kPa
-      },
-      pressures: { p0: 270, p1: 210, p2: 265, p3: 245, p4: 6, p5: 28 },
+      recomSupport: 'Nâng vòm 10.1 mm • Chén gót 13.1 mm',
+      recomMaterial: 'Vòm 58.5A • Gót 48.1A • Mũi 40.7A',
+      pressures: { p0: 174, p1: 105, p2: 20, p3: 1, p4: 10, p5: 6 },
     },
   };
 
@@ -469,7 +448,7 @@ export const LandingPage = ({ initialAuthOpen = false }) => {
             </p>
             <div className="pt-2 text-xs font-bold text-teal-700 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <span>Đo 2 bàn chân không giới hạn trọn đời</span>
+              <span>Đo bàn chân (1-3-1-1) không giới hạn trọn đời</span>
             </div>
           </div>
 

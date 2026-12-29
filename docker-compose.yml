@@ -57,6 +57,7 @@ services:
       - CUSTOMER_SERVICE_URL=http://customer-service:8082
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
       - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
       - SERVER_PORT=8081
     depends_on:
@@ -82,6 +83,7 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-insole_secure_password}
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
+      - AI_SERVICE_URL=http://ai-service:8084
       - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
       - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
       - SERVER_PORT=8082
@@ -90,6 +92,32 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    networks:
+      - insole-network
+
+  # ============================================================================
+  # 3.2 AI INFERENCE MICROSERVICE (Python 3.12 FastAPI - Strategy 1-3-1-1 - Port 8084)
+  # ============================================================================
+  ai-service:
+    build:
+      context: ./backend/ai-service
+      dockerfile: Dockerfile
+    container_name: insole-ai-service
+    restart: unless-stopped
+    expose:
+      - "8084"
+    environment:
+      - PORT=8084
+      - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
+      - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8084/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - insole-network
 
@@ -141,15 +169,18 @@ services:
       - INGESTION_WS_URL=ws://ingestion-service:8081
       - CUSTOMER_SERVICE_URL=http://customer-service:8082
       - PAYMENT_SERVICE_URL=http://payment-service:8083
+      - AI_SERVICE_URL=http://ai-service:8084
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PORT=6379
       - JWT_SECRET=${JWT_SECRET:-SmartOrthoticInsoleSuperSecureSecretKeyForJwtAuthenticationSpringSecurity2026!}
       - INTERNAL_SERVICE_KEY=${INTERNAL_SERVICE_KEY:-smart-insole-internal-service-secret}
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-true}
       - SERVER_PORT=8000
     depends_on:
       - ingestion-service
       - customer-service
       - payment-service
+      - ai-service
       - redis
     networks:
       - insole-network

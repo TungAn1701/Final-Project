@@ -101,6 +101,26 @@ export const CustomerDetail = () => {
         const sessData = await sessionApi.getCustomerSessions(id);
         if (Array.isArray(sessData) && sessData.length > 0) {
           setSessions(sessData);
+          const dbTickets = await Promise.all(
+            sessData.slice(0, 12).map(async (sess) => {
+              let steps = [];
+              try {
+                steps = await sessionApi.getFootsteps(sess.id);
+              } catch {
+                steps = [];
+              }
+              return verificationStore.mapBackendSessionToTicket(sess, steps, custData?.fullName);
+            })
+          );
+          const validDb = dbTickets.filter(Boolean);
+          if (validDb.length > 0) {
+            const localTickets = verificationStore.getTicketsByCustomer(custData?.id || id);
+            const dbIds = new Set(validDb.map((t) => t.sessionId));
+            setCustomerTickets([
+              ...validDb,
+              ...localTickets.filter((t) => !t.sessionId || !dbIds.has(t.sessionId)),
+            ]);
+          }
         } else {
           setSessions(SAMPLE_SESSIONS);
         }
@@ -139,22 +159,17 @@ export const CustomerDetail = () => {
     const leftP = summary?.leftPressures;
     const shortId = getSensorShortCode(ticket.sensorCode);
     setActiveHeatmapSession({
-      id: `${ticket.sessionId || 'Phiên đo'} (Thiết bị #${shortId})`,
+      id: `${ticket.sessionId || 'Phiên đo 1-3-1-1'} (Thiết bị #${shortId})`,
       symmetryPct: summary?.symmetryPct ?? null,
+      archClass: summary?.archClass ?? null,
+      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+      probHighArch: summary?.probHighArch ?? null,
+      probNormalArch: summary?.probNormalArch ?? null,
+      probFlatFoot: summary?.probFlatFoot ?? null,
+      flatFootScreening: summary?.flatFootScreening ?? null,
+      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
     });
     const steps = [];
-    if (leftP) {
-      steps.push({
-        durationMs: 645,
-        footSide: 'left',
-        peakPressureP0: leftP.p0,
-        peakPressureP1: leftP.p1,
-        peakPressureP2: leftP.p2,
-        peakPressureP3: leftP.p3,
-        peakPressureP4: leftP.p4,
-        peakPressureP5: leftP.p5,
-      });
-    }
     if (rightP) {
       steps.push({
         durationMs: 640,
@@ -165,6 +180,25 @@ export const CustomerDetail = () => {
         peakPressureP3: rightP.p3,
         peakPressureP4: rightP.p4,
         peakPressureP5: rightP.p5,
+        archClass: summary?.archClass ?? null,
+        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+        probHighArch: summary?.probHighArch ?? null,
+        probNormalArch: summary?.probNormalArch ?? null,
+        probFlatFoot: summary?.probFlatFoot ?? null,
+        flatFootScreening: summary?.flatFootScreening ?? null,
+        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
+      });
+    }
+    if (leftP) {
+      steps.push({
+        durationMs: 645,
+        footSide: 'left',
+        peakPressureP0: leftP.p0,
+        peakPressureP1: leftP.p1,
+        peakPressureP2: leftP.p2,
+        peakPressureP3: leftP.p3,
+        peakPressureP4: leftP.p4,
+        peakPressureP5: leftP.p5,
       });
     }
     setActiveFootsteps(steps);
@@ -392,7 +426,7 @@ export const CustomerDetail = () => {
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Khách hàng có thể đo thoải mái không giới hạn và xem lại bản đồ áp lực 2 bàn chân bất kỳ lúc nào
+              Khách hàng có thể đo thoải mái không giới hạn và xem lại bản đồ áp lực bàn chân (1-3-1-1) bất kỳ lúc nào
             </p>
           </div>
         </div>

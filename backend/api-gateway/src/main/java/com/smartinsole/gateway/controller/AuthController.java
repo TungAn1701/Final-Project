@@ -1,5 +1,6 @@
 package com.smartinsole.gateway.controller;
 
+import com.smartinsole.gateway.security.ClientIpResolver;
 import com.smartinsole.gateway.security.JwtUtils;
 import com.smartinsole.gateway.security.RedisTokenBlacklistService;
 import lombok.AllArgsConstructor;
@@ -33,7 +34,9 @@ public class AuthController {
 
     public static final int MIN_PASSWORD_LENGTH = 8;
     public static final int MAX_LOGIN_ATTEMPTS_PER_MINUTE = 15;
+    public static final int MAX_LOGIN_IP_ATTEMPTS_PER_MINUTE = 30;
     public static final int MAX_REGISTER_ATTEMPTS_PER_MINUTE = 10;
+    public static final int MAX_REGISTER_IP_ATTEMPTS_PER_MINUTE = 15;
 
     private static final Map<String, String> FALLBACK_USER_ROLES = Map.of(
             "admin", "ADMIN",
@@ -59,6 +62,9 @@ public class AuthController {
 
     @Value("${internal.service.key:smart-insole-internal-service-secret}")
     private String internalServiceKey = "smart-insole-internal-service-secret";
+
+    @Value("${rate-limit.trust-proxy:true}")
+    private boolean trustProxy = true;
 
     @Autowired
     public AuthController(
@@ -157,14 +163,17 @@ public class AuthController {
 
         final String normalizedRole = reqRole;
         final String rateLimitKey = buildRateLimitKey("login", username, httpRequest);
+        final String ipRateLimitKey = buildIpRateLimitKey("login", httpRequest);
 
-        Mono<Boolean> rateLimitMono = blacklistService != null
-                ? blacklistService.checkRateLimit(rateLimitKey, MAX_LOGIN_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1))
-                : Mono.just(true);
+        Mono<Boolean> rateLimitMono = checkDualRateLimit(
+                ipRateLimitKey, MAX_LOGIN_IP_ATTEMPTS_PER_MINUTE,
+                rateLimitKey, MAX_LOGIN_ATTEMPTS_PER_MINUTE
+        );
 
         return rateLimitMono.flatMap(allowed -> {
             if (Boolean.FALSE.equals(allowed)) {
                 return Mono.just(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                        .header("Retry-After", "60")
                         .body(AuthResponse.builder()
                                 .message("Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau 1 phút.")
                                 .build()));
@@ -258,13 +267,16 @@ public class AuthController {
         }
 
         final String rateLimitKey = buildRateLimitKey("register", req.getUsername().trim(), httpRequest);
-        Mono<Boolean> rateLimitMono = blacklistService != null
-                ? blacklistService.checkRateLimit(rateLimitKey, MAX_REGISTER_ATTEMPTS_PER_MINUTE, Duration.ofMinutes(1))
-                : Mono.just(true);
+        final String ipRateLimitKey = buildIpRateLimitKey("register", httpRequest);
+        Mono<Boolean> rateLimitMono = checkDualRateLimit(
+                ipRateLimitKey, MAX_REGISTER_IP_ATTEMPTS_PER_MINUTE,
+                rateLimitKey, MAX_REGISTER_ATTEMPTS_PER_MINUTE
+        );
 
         return rateLimitMono.flatMap(allowed -> {
             if (Boolean.FALSE.equals(allowed)) {
                 return Mono.just(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                        .header("Retry-After", "60")
                         .body(AuthResponse.builder()
                                 .message("Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 1 phút.")
                                 .build()));
@@ -339,17 +351,30 @@ public class AuthController {
         return s == null || s.trim().isEmpty();
     }
 
+    private Mono<Boolean> checkDualRateLimit(String ipKey, int ipLimit, String accountKey, int accountLimit) {
+        if (blacklistService == null) {
+            return Mono.just(true);
+        }
+        Mono<Boolean> accountCheck = blacklistService.checkRateLimit(accountKey, accountLimit, Duration.ofMinutes(1));
+        if (ipKey == null) {
+            return accountCheck;
+        }
+        return blacklistService.checkRateLimit(ipKey, ipLimit, Duration.ofMinutes(1))
+                .flatMap(ipAllowed -> Boolean.FALSE.equals(ipAllowed) ? Mono.just(false) : accountCheck);
+    }
+
+    private String buildIpRateLimitKey(String action, ServerHttpRequest httpRequest) {
+        if (httpRequest == null) {
+            return null;
+        }
+        String clientIp = ClientIpResolver.resolveClientIp(httpRequest, trustProxy);
+        return action + "-ip:" + clientIp;
+    }
+
     private String buildRateLimitKey(String action, String subject, ServerHttpRequest httpRequest) {
         if (httpRequest != null) {
-            String forwardedFor = httpRequest.getHeaders().getFirst("X-Forwarded-For");
-            if (forwardedFor != null && !forwardedFor.isBlank()) {
-                String clientIp = forwardedFor.split(",")[0].trim();
-                return action + ":" + clientIp + ":" + subject;
-            }
-            InetSocketAddress remoteAddr = httpRequest.getRemoteAddress();
-            if (remoteAddr != null && remoteAddr.getAddress() != null) {
-                return action + ":" + remoteAddr.getAddress().getHostAddress() + ":" + subject;
-            }
+            String clientIp = ClientIpResolver.resolveClientIp(httpRequest, trustProxy);
+            return action + ":" + clientIp + ":" + subject;
         }
         return action + ":" + subject;
     }

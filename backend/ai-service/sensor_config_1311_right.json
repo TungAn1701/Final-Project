@@ -1,0 +1,130 @@
+{
+  "layout_name": "1-3-1-1 Inverted Triangle (P3 near P5) - Right Foot Only (EU 41-43, Width 14 cm)",
+  "side": "Right",
+  "target_eu_sizes": [
+    41,
+    42,
+    43
+  ],
+  "target_foot_length_range_cm": [
+    25.5,
+    27.5
+  ],
+  "pad_width_cm": 14.0,
+  "pad_length_cm": null,
+  "reference_foot_length_cm": 26.5,
+  "reference_foot_width_cm": 9.5,
+  "heel_center_x_cm": 7.0,
+  "heel_back_edge_y_cm": 0.0,
+  "sensors": [
+    {
+      "id": "p0",
+      "index": 0,
+      "name": "Heel (Got chan)",
+      "model": "RP-S40-ST",
+      "shape": "square",
+      "size_mm": 40.0,
+      "norm_x": 0.45,
+      "norm_y": 0.13,
+      "pad_right_cm": [
+        7.0,
+        3.5
+      ],
+      "anat_mm": [
+        0.0,
+        35.0
+      ]
+    },
+    {
+      "id": "p1",
+      "index": 1,
+      "name": "MT1 (Khop ngon cai)",
+      "model": "RP-S40-ST",
+      "shape": "square",
+      "size_mm": 40.0,
+      "norm_x": 0.35,
+      "norm_y": 0.74,
+      "pad_right_cm": [
+        6.0,
+        19.5
+      ],
+      "anat_mm": [
+        -10.0,
+        195.0
+      ]
+    },
+    {
+      "id": "p2",
+      "index": 2,
+      "name": "Anterior Medial Arch (Vom truoc)",
+      "model": "RP-C18.4-ST",
+      "shape": "circle",
+      "size_mm": 18.4,
+      "norm_x": 0.37,
+      "norm_y": 0.57,
+      "pad_right_cm": [
+        6.2,
+        15.0
+      ],
+      "anat_mm": [
+        -8.0,
+        150.0
+      ]
+    },
+    {
+      "id": "p3",
+      "index": 3,
+      "name": "Apex Medial Arch near P5 (Dinh vom gan P5)",
+      "model": "RP-C18.4-ST",
+      "shape": "circle",
+      "size_mm": 18.4,
+      "norm_x": 0.54,
+      "norm_y": 0.43,
+      "pad_right_cm": [
+        7.8,
+        11.5
+      ],
+      "anat_mm": [
+        8.0,
+        115.0
+      ]
+    },
+    {
+      "id": "p4",
+      "index": 4,
+      "name": "Posterior Medial Arch (Vom sau)",
+      "model": "RP-C18.4-ST",
+      "shape": "circle",
+      "size_mm": 18.4,
+      "norm_x": 0.37,
+      "norm_y": 0.3,
+      "pad_right_cm": [
+        6.2,
+        8.0
+      ],
+      "anat_mm": [
+        -8.0,
+        80.0
+      ]
+    },
+    {
+      "id": "p5",
+      "index": 5,
+      "name": "Lateral Arch / Cuboid (Ria ngoai)",
+      "model": "RP-C18.4-ST",
+      "shape": "circle",
+      "size_mm": 18.4,
+      "norm_x": 0.79,
+      "norm_y": 0.43,
+      "pad_right_cm": [
+        10.2,
+        11.5
+      ],
+      "anat_mm": [
+        32.0,
+        115.0
+      ]
+    }
+  ],
+  "flat_foot_binary_threshold": 0.7561
+}

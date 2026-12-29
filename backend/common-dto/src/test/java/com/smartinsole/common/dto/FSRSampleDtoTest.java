@@ -54,7 +54,7 @@ class FSRSampleDtoTest {
     }
 
     @Test
-    @DisplayName("Verify SensorConstants 1-2-2-1 layout constraints")
+    @DisplayName("Verify SensorConstants 1-3-1-1 layout constraints")
     void testSensorConstants() {
         assertEquals(20, SensorConstants.BLE_PACKET_SIZE);
         assertEquals(50.0, SensorConstants.DEFAULT_SAMPLING_RATE_HZ);

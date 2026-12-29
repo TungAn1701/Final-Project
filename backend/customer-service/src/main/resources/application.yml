@@ -30,6 +30,10 @@ internal:
   service:
     key: "${INTERNAL_SERVICE_KEY:smart-insole-internal-service-secret}"
 
+ai:
+  service:
+    url: "${AI_SERVICE_URL:http://localhost:8084}"
+
 management:
   endpoints:
     web:

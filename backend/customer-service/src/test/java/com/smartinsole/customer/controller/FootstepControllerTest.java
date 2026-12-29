@@ -8,6 +8,7 @@ import com.smartinsole.customer.entity.FootstepMeasurementEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
 import com.smartinsole.customer.repository.FootstepMeasurementRepository;
 import com.smartinsole.customer.repository.GaitSessionRepository;
+import com.smartinsole.customer.service.AiInferenceClientService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import org.springframework.http.ResponseEntity;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,6 +35,9 @@ class FootstepControllerTest {
 
     @Mock
     private GaitSessionRepository sessionRepository;
+
+    @Mock
+    private AiInferenceClientService aiInferenceClient;
 
     private FootstepController controller;
 
@@ -89,9 +94,138 @@ class FootstepControllerTest {
         assertNotNull(resp.getBody());
         assertEquals("sess-1", resp.getBody().getSessionId());
         assertEquals(6, resp.getBody().getStepNumber());
-        assertEquals(290.0, resp.getBody().getPeakPressureP0()); // max(290, 150)
-        assertEquals(240.0, resp.getBody().getPeakPressureP1()); // max(20, 240)
+        assertEquals(290.0, resp.getBody().getPeakPressureP0());
+        assertEquals(240.0, resp.getBody().getPeakPressureP1());
         verify(sessionRepository, times(1)).incrementStepCount("sess-1");
+    }
+
+    @Test
+    @DisplayName("Right-foot step calls Strategy 1-3-1-1 AI service and persists ML + 7 CAD specs")
+    void testRecordRightFootstepWithAiInference() {
+        FootstepController aiController = new FootstepController(
+                footstepRepository, sessionRepository, null, aiInferenceClient
+        );
+        CustomerEntity customer = CustomerEntity.builder()
+                .id("CUST-8801").fullName("Nam").shoeSizeEu(42.0).weightKg(74.0).heightCm(175.0).build();
+        GaitSessionEntity session = GaitSessionEntity.builder().id("sess-ai").customer(customer).build();
+
+        when(sessionRepository.findById("sess-ai")).thenReturn(Optional.of(session));
+
+        AiInferenceClientService.AiStepPrediction pred = AiInferenceClientService.AiStepPrediction.builder()
+                .validStep(true)
+                .validConfidence(0.96)
+                .archClass(2)
+                .archLabelVi("Bàn chân bẹt (Pes Planus)")
+                .archIndexPredicted(0.305)
+                .flatFootBinaryProb(0.89)
+                .flatFootScreening(true)
+                .archProbabilities(AiInferenceClientService.ArchProbs.builder()
+                        .highArch(0.02).normalArch(0.09).flatFoot(0.89).build())
+                .cadInsoleMmShore(AiInferenceClientService.CadSpec.builder()
+                        .archHeightMm(18.4).heelWedgeDeg(5.4).heelCupDepthMm(13.2)
+                        .metaDomeMm(0.08).shoreArchA(69.5).shoreHeelA(49.7).shoreForeA(41.8).build())
+                .build();
+
+        when(aiInferenceClient.predictStep(any(), eq(customer))).thenReturn(Optional.of(pred));
+
+        final FootstepMeasurementEntity[] savedHolder = new FootstepMeasurementEntity[1];
+        when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> {
+            FootstepMeasurementEntity entity = inv.getArgument(0);
+            entity.setRecordedAt(LocalDateTime.now());
+            savedHolder[0] = entity;
+            return entity;
+        });
+        when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-ai"))
+                .thenAnswer(inv -> List.of(savedHolder[0]));
+        when(sessionRepository.save(any(GaitSessionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FSRSampleDto s1 = FSRSampleDto.builder().p0(168.0).p1(95.0).p2(22.0).p3(21.0).p4(19.0).p5(52.0).build();
+        FootstepRawDataDto raw = FootstepRawDataDto.builder()
+                .sessionId("sess-ai").stepId(1).footSide("right").durationMs(650.0).samples(List.of(s1)).build();
+
+        ResponseEntity<FootstepRecordDto> resp = aiController.recordFootstep("sess-ai", raw);
+
+        assertEquals(HttpStatus.CREATED, resp.getStatusCode());
+        assertEquals("ANALYZED", resp.getBody().getAnalysisStatus());
+        assertEquals(2, resp.getBody().getArchClass());
+        assertEquals(18.4, resp.getBody().getCadInsoleSpec().getArchHeightMm());
+        assertEquals("ANALYZED", session.getAnalysisStatus());
+        assertEquals(2, session.getArchClass());
+        assertEquals(18.4, session.getCadArchHeightMm());
+    }
+
+    @Test
+    @DisplayName("Left-foot step skips AI inference and is marked SKIPPED_LEFT")
+    void testRecordLeftFootstepSkipsAi() {
+        FootstepController aiController = new FootstepController(
+                footstepRepository, sessionRepository, null, aiInferenceClient
+        );
+        CustomerEntity customer = CustomerEntity.builder().id("CUST-8801").fullName("Nam").build();
+        GaitSessionEntity session = GaitSessionEntity.builder().id("sess-left").customer(customer).build();
+
+        when(sessionRepository.findById("sess-left")).thenReturn(Optional.of(session));
+        when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-left")).thenReturn(List.of());
+        when(sessionRepository.save(any(GaitSessionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FSRSampleDto s1 = FSRSampleDto.builder().p0(165.0).p1(92.0).p2(20.0).p3(10.0).p4(12.0).p5(25.0).build();
+        FootstepRawDataDto raw = FootstepRawDataDto.builder()
+                .sessionId("sess-left").stepId(1).footSide("left").durationMs(610.0).samples(List.of(s1)).build();
+
+        ResponseEntity<FootstepRecordDto> resp = aiController.recordFootstep("sess-left", raw);
+
+        assertEquals(HttpStatus.CREATED, resp.getStatusCode());
+        assertEquals("SKIPPED_LEFT", resp.getBody().getAnalysisStatus());
+        verify(aiInferenceClient, never()).predictStep(any(), any());
+    }
+
+    @Test
+    @DisplayName("AI service failure still persists raw footstep with FAILED analysisStatus")
+    void testRecordFootstepAiFallbackOnTimeout() {
+        FootstepController aiController = new FootstepController(
+                footstepRepository, sessionRepository, null, aiInferenceClient
+        );
+        CustomerEntity customer = CustomerEntity.builder().id("CUST-8801").fullName("Nam").build();
+        GaitSessionEntity session = GaitSessionEntity.builder().id("sess-fail").customer(customer).build();
+
+        when(sessionRepository.findById("sess-fail")).thenReturn(Optional.of(session));
+        when(aiInferenceClient.predictStep(any(), eq(customer))).thenReturn(Optional.empty());
+        when(footstepRepository.save(any(FootstepMeasurementEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(footstepRepository.findBySessionIdOrderByStepNumberAsc("sess-fail")).thenReturn(List.of());
+        when(sessionRepository.save(any(GaitSessionEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        FSRSampleDto s1 = FSRSampleDto.builder().p0(170.0).p1(98.0).p2(19.0).p3(5.0).p4(11.0).p5(21.0).build();
+        FootstepRawDataDto raw = FootstepRawDataDto.builder()
+                .sessionId("sess-fail").stepId(1).footSide("right").durationMs(620.0).samples(List.of(s1)).build();
+
+        ResponseEntity<FootstepRecordDto> resp = aiController.recordFootstep("sess-fail", raw);
+
+        assertEquals(HttpStatus.CREATED, resp.getStatusCode());
+        assertEquals("FAILED", resp.getBody().getAnalysisStatus());
+        assertEquals(170.0, resp.getBody().getPeakPressureP0());
+    }
+
+    @Test
+    @DisplayName("Get session analysis endpoint returns aggregated ML summary and footsteps")
+    void testGetSessionAnalysis() {
+        CustomerEntity customer = CustomerEntity.builder().id("CUST-8801").build();
+        GaitSessionEntity session = GaitSessionEntity.builder()
+                .id("s-ana")
+                .customer(customer)
+                .analysisStatus("ANALYZED")
+                .archClass(1)
+                .archLabel("Vòm bàn chân bình thường (Normal Arch)")
+                .archIndexPredicted(0.24)
+                .cadArchHeightMm(13.0)
+                .build();
+
+        when(sessionRepository.findById("s-ana")).thenReturn(Optional.of(session));
+        when(footstepRepository.findBySessionIdOrderByStepNumberAsc("s-ana")).thenReturn(List.of());
+
+        ResponseEntity<Map<String, Object>> resp = controller.getSessionAnalysis("s-ana");
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals("ANALYZED", resp.getBody().get("analysisStatus"));
+        assertEquals(0.24, resp.getBody().get("archIndexPredicted"));
     }
 
     @Test

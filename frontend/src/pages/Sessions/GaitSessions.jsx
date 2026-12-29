@@ -28,7 +28,7 @@ const FALLBACK_SESSIONS = [
     activityType: 'walking',
     stepCount: 42,
     status: 'COMPLETED',
-    notes: 'Quét 2 chân trên cảm biến #8801 (SN-INS-2026-8801)',
+    notes: 'Quét chân phải (1-3-1-1) trên cảm biến #8801 (SN-INS-2026-8801)',
     time: '26/10/2026 09:15',
   },
   {
@@ -39,7 +39,7 @@ const FALLBACK_SESSIONS = [
     activityType: 'walking',
     stepCount: 65,
     status: 'COMPLETED',
-    notes: 'Quét 2 chân trên cảm biến #8905 • Đã xuất thông số lót vòm 18mm',
+    notes: 'Quét chân phải (1-3-1-1) trên cảm biến #8905 • Đã xuất thông số lót vòm 18mm',
     time: '28/10/2026 14:30',
   },
 ];
@@ -78,6 +78,28 @@ export const GaitSessions = () => {
           time: item.createdAt ? new Date(item.createdAt).toLocaleString('vi-VN') : '--:--',
         }));
         setSessions(mapped);
+
+        // Online-first: merge PostgreSQL ML-analyzed sessions into the main scan results table
+        const dbTickets = await Promise.all(
+          data.slice(0, 15).map(async (sess) => {
+            let steps = [];
+            try {
+              steps = await sessionApi.getFootsteps(sess.id);
+            } catch {
+              steps = [];
+            }
+            return verificationStore.mapBackendSessionToTicket(sess, steps);
+          })
+        );
+        const validDb = dbTickets.filter(Boolean);
+        if (validDb.length > 0) {
+          const localTickets = verificationStore.getTickets();
+          const dbIds = new Set(validDb.map((t) => t.sessionId));
+          setTickets([
+            ...validDb,
+            ...localTickets.filter((t) => !t.sessionId || !dbIds.has(t.sessionId)),
+          ]);
+        }
       } else {
         setSessions(FALLBACK_SESSIONS);
       }
@@ -167,10 +189,36 @@ export const GaitSessions = () => {
     const leftP = summary?.leftPressures;
     const shortId = getSensorShortCode(record.sensorCode);
     setActiveHeatmapSession({
-      id: `${record.sessionId || 'Phiên đo'} • Thiết bị #${shortId}`,
+      id: `${record.sessionId || 'Phiên đo 1-3-1-1'} • Thiết bị #${shortId}`,
       symmetryPct: summary?.symmetryPct ?? null,
+      archClass: summary?.archClass ?? null,
+      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+      probHighArch: summary?.probHighArch ?? null,
+      probNormalArch: summary?.probNormalArch ?? null,
+      probFlatFoot: summary?.probFlatFoot ?? null,
+      flatFootScreening: summary?.flatFootScreening ?? null,
+      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
     });
     const steps = [];
+    if (rightP) {
+      steps.push({
+        durationMs: 640,
+        footSide: 'right',
+        peakPressureP0: rightP.p0,
+        peakPressureP1: rightP.p1,
+        peakPressureP2: rightP.p2,
+        peakPressureP3: rightP.p3,
+        peakPressureP4: rightP.p4,
+        peakPressureP5: rightP.p5,
+        archClass: summary?.archClass ?? null,
+        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+        probHighArch: summary?.probHighArch ?? null,
+        probNormalArch: summary?.probNormalArch ?? null,
+        probFlatFoot: summary?.probFlatFoot ?? null,
+        flatFootScreening: summary?.flatFootScreening ?? null,
+        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
+      });
+    }
     if (leftP) {
       steps.push({
         durationMs: 635,
@@ -181,18 +229,6 @@ export const GaitSessions = () => {
         peakPressureP3: leftP.p3,
         peakPressureP4: leftP.p4,
         peakPressureP5: leftP.p5,
-      });
-    }
-    if (rightP) {
-      steps.push({
-        durationMs: 630,
-        footSide: 'right',
-        peakPressureP0: rightP.p0,
-        peakPressureP1: rightP.p1,
-        peakPressureP2: rightP.p2,
-        peakPressureP3: rightP.p3,
-        peakPressureP4: rightP.p4,
-        peakPressureP5: rightP.p5,
       });
     }
     setActiveFootsteps(steps);
@@ -224,7 +260,7 @@ export const GaitSessions = () => {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Kích hoạt thiết bị cảm biến bằng mã Serial cho khách hàng và theo dõi chi tiết kết quả quét 2 bàn chân
+            Kích hoạt thiết bị cảm biến bằng mã Serial cho khách hàng và theo dõi chi tiết kết quả quét bàn chân (1-3-1-1)
           </p>
         </div>
       </div>

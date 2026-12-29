@@ -13,12 +13,17 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -39,11 +44,20 @@ public class PaymentOrderService {
             "L", 44.0
     );
 
+    public static final String WALLET_LOCK_PREFIX = "lock:wallet:";
+    private static final Duration WALLET_LOCK_TTL = Duration.ofSeconds(5);
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class
+    );
+
     private final OrderRepository orderRepository;
     private final PaymentTransactionRepository txRepository;
     private final CustomerDeviceRepository deviceRepository;
     private final ScanCreditLedgerRepository ledgerRepository;
     private final MoMoSignatureService momoSignatureService;
+    private final StringRedisTemplate redisTemplate;
+    private final ConcurrentHashMap<String, Object> localWalletLocks = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${payment.sandbox-enabled:true}")
@@ -55,6 +69,23 @@ public class PaymentOrderService {
     @Value("${payment.momo.ipn-url:http://localhost:8000/api/v1/payments/momo/ipn}")
     private String momoIpnUrl = "http://localhost:8000/api/v1/payments/momo/ipn";
 
+    @Autowired
+    public PaymentOrderService(
+            OrderRepository orderRepository,
+            PaymentTransactionRepository txRepository,
+            CustomerDeviceRepository deviceRepository,
+            ScanCreditLedgerRepository ledgerRepository,
+            MoMoSignatureService momoSignatureService,
+            @Autowired(required = false) StringRedisTemplate redisTemplate
+    ) {
+        this.orderRepository = orderRepository;
+        this.txRepository = txRepository;
+        this.deviceRepository = deviceRepository;
+        this.ledgerRepository = ledgerRepository;
+        this.momoSignatureService = momoSignatureService;
+        this.redisTemplate = redisTemplate;
+    }
+
     public PaymentOrderService(
             OrderRepository orderRepository,
             PaymentTransactionRepository txRepository,
@@ -62,11 +93,7 @@ public class PaymentOrderService {
             ScanCreditLedgerRepository ledgerRepository,
             MoMoSignatureService momoSignatureService
     ) {
-        this.orderRepository = orderRepository;
-        this.txRepository = txRepository;
-        this.deviceRepository = deviceRepository;
-        this.ledgerRepository = ledgerRepository;
-        this.momoSignatureService = momoSignatureService;
+        this(orderRepository, txRepository, deviceRepository, ledgerRepository, momoSignatureService, null);
     }
 
     public record CreditPackage(String id, int credits, long priceVnd) {}
@@ -299,7 +326,7 @@ public class PaymentOrderService {
             throw new SecurityException("Chữ ký HMAC-SHA256 của MoMo IPN không hợp lệ.");
         }
 
-        OrderEntity order = orderRepository.findByOrderCode(ipn.getOrderId())
+        OrderEntity order = orderRepository.findByOrderCodeForUpdate(ipn.getOrderId())
                 .orElseThrow(() -> new NoSuchElementException("Không tìm thấy đơn hàng: " + ipn.getOrderId()));
 
         if (ipn.getAmount() != order.getAmountVnd()) {
@@ -317,7 +344,7 @@ public class PaymentOrderService {
         if (!sandboxEnabled) {
             throw new IllegalStateException("Chế độ xác nhận Sandbox đang tắt.");
         }
-        OrderEntity order = orderRepository.findByOrderCode(orderCode)
+        OrderEntity order = orderRepository.findByOrderCodeForUpdate(orderCode)
                 .orElseThrow(() -> new NoSuchElementException("Không tìm thấy đơn hàng: " + orderCode));
 
         if (!isStaff && !order.getCustomerId().equals(requesterCustomerId)) {
@@ -532,29 +559,80 @@ public class PaymentOrderService {
 
     @Transactional
     public Map<String, Object> consumeScanCredit(String customerId, String sensorCode, String sessionId) {
-        int remaining = ledgerRepository.sumCreditsByCustomerId(customerId);
-        if (remaining <= 0) {
-            throw new IllegalStateException("Tài khoản đã hết lượt quét (0 lượt). Vui lòng mua thêm lượt quét.");
+        String lockKey = WALLET_LOCK_PREFIX + customerId;
+        String lockToken = UUID.randomUUID().toString();
+        boolean acquiredRedisLock = acquireWalletRedisLock(lockKey, lockToken);
+        if (redisTemplate != null && !acquiredRedisLock) {
+            throw new IllegalStateException("Ví lượt quét đang xử lý giao dịch đồng thời. Vui lòng thử lại sau giây lát.");
         }
 
-        ScanCreditLedgerEntity debit = ScanCreditLedgerEntity.builder()
-                .id(UUID.randomUUID().toString())
-                .customerId(customerId)
-                .delta(-1)
-                .reason("SCAN_CONSUMED")
-                .referenceId(sessionId != null ? sessionId : "SESS-" + System.currentTimeMillis())
-                .sensorCode(sensorCode)
-                .build();
-        ledgerRepository.save(debit);
+        Object localMonitor = localWalletLocks.computeIfAbsent(customerId, k -> new Object());
+        try {
+            synchronized (localMonitor) {
+                int remaining = ledgerRepository.sumCreditsByCustomerId(customerId);
+                if (remaining <= 0) {
+                    throw new IllegalStateException("Tài khoản đã hết lượt quét (0 lượt). Vui lòng mua thêm lượt quét.");
+                }
 
-        int after = remaining - 1;
-        Map<String, Object> res = new HashMap<>();
-        res.put("consumed", true);
-        res.put("customerId", customerId);
-        res.put("sensorCode", sensorCode);
-        res.put("sessionId", debit.getReferenceId());
-        res.put("remainingCredits", after);
-        return res;
+                ScanCreditLedgerEntity debit = ScanCreditLedgerEntity.builder()
+                        .id(UUID.randomUUID().toString())
+                        .customerId(customerId)
+                        .delta(-1)
+                        .reason("SCAN_CONSUMED")
+                        .referenceId(sessionId != null ? sessionId : "SESS-" + System.currentTimeMillis())
+                        .sensorCode(sensorCode)
+                        .build();
+                ledgerRepository.save(debit);
+
+                int after = remaining - 1;
+                Map<String, Object> res = new HashMap<>();
+                res.put("consumed", true);
+                res.put("customerId", customerId);
+                res.put("sensorCode", sensorCode);
+                res.put("sessionId", debit.getReferenceId());
+                res.put("remainingCredits", after);
+                return res;
+            }
+        } finally {
+            if (acquiredRedisLock) {
+                releaseWalletRedisLock(lockKey, lockToken);
+            }
+        }
+    }
+
+    private boolean acquireWalletRedisLock(String lockKey, String lockToken) {
+        if (redisTemplate == null) {
+            return false;
+        }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                Boolean ok = redisTemplate.opsForValue().setIfAbsent(lockKey, lockToken, WALLET_LOCK_TTL);
+                if (Boolean.TRUE.equals(ok)) {
+                    return true;
+                }
+                if (attempt < 2) {
+                    Thread.sleep(50L);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (Exception ex) {
+                log.warn("Redis wallet lock unavailable, falling back to local monitor: {}", ex.getMessage());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void releaseWalletRedisLock(String lockKey, String lockToken) {
+        if (redisTemplate == null) {
+            return;
+        }
+        try {
+            redisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(lockKey), lockToken);
+        } catch (Exception ex) {
+            log.debug("Redis wallet lock release skipped: {}", ex.getMessage());
+        }
     }
 
     public Optional<OrderEntity> getOrderByCode(String orderCode) {

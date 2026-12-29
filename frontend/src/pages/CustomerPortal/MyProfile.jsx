@@ -2,11 +2,13 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { customerApi } from '../../api/customerApi';
+import { sessionApi } from '../../api/sessionApi';
 import { paymentApi } from '../../api/paymentApi';
 import {
   verificationStore,
   getSensorShortCode,
 } from '../../api/verificationStore';
+import { ORDERED_SENSORS_1311 } from '../../constants/sensorLayout1311';
 import { FootPressureHeatmap } from '../../components/Biomechanical/FootPressureHeatmap';
 import { ThermalFootMap } from '../../components/Biomechanical/ThermalFootMap';
 import { InsolePromoCard } from '../../components/CustomerPortal/InsolePromoCard';
@@ -27,19 +29,15 @@ import {
   Infinity as InfinityIcon,
 } from 'lucide-react';
 
-const INLINE_SENSOR_POINTS = [
-  { id: 'p1', label: 'Ngón cái (p1)' },
-  { id: 'p2', label: 'Ức trong (p2)' },
-  { id: 'p3', label: 'Ức ngoài (p3)' },
-  { id: 'p4', label: 'Vòm trong (p4)' },
-  { id: 'p5', label: 'Vòm ngoài (p5)' },
-  { id: 'p0', label: 'Gót chân (p0)' },
-];
+const INLINE_SENSOR_POINTS = ORDERED_SENSORS_1311.map((s) => ({
+  id: s.id,
+  label: s.shortLabel,
+}));
 
 const getKpaColor = (kPa) => {
-  if (kPa >= 220) return { fill: '#F43F5E', stroke: '#E11D48' };
-  if (kPa >= 140) return { fill: '#F59E0B', stroke: '#D97706' };
-  if (kPa >= 75) return { fill: '#10B981', stroke: '#059669' };
+  if (kPa >= 120) return { fill: '#F43F5E', stroke: '#E11D48' };
+  if (kPa >= 45) return { fill: '#F59E0B', stroke: '#D97706' };
+  if (kPa >= 15) return { fill: '#10B981', stroke: '#059669' };
   return { fill: '#0EA5E9', stroke: '#0284C7' };
 };
 
@@ -125,6 +123,42 @@ export const MyProfile = () => {
       })
       .catch(() => {
         // Offline fallback
+      });
+
+    // Online-first: load real PostgreSQL sessions (including ESP32 BLE & WebSocket ML-analyzed sessions)
+    sessionApi
+      .getCustomerSessions(customerId)
+      .then(async (dbSessions) => {
+        if (!mounted || !Array.isArray(dbSessions) || dbSessions.length === 0) return;
+        const mapped = await Promise.all(
+          dbSessions.slice(0, 12).map(async (sess) => {
+            let steps = [];
+            try {
+              steps = await sessionApi.getFootsteps(sess.id);
+            } catch {
+              steps = [];
+            }
+            return verificationStore.mapBackendSessionToTicket(
+              sess,
+              steps,
+              user?.displayName || user?.username || 'Khách hàng'
+            );
+          })
+        );
+        const validDb = mapped.filter(Boolean);
+        if (mounted && validDb.length > 0) {
+          const localTickets = verificationStore.getTicketsByCustomer(customerId);
+          const dbIds = new Set(validDb.map((t) => t.sessionId));
+          const merged = [
+            ...validDb,
+            ...localTickets.filter((t) => !t.sessionId || !dbIds.has(t.sessionId)),
+          ];
+          setMyTickets(merged);
+          setActiveResultTicket(validDb[0]);
+        }
+      })
+      .catch(() => {
+        // Offline fallback keeps verificationStore tickets
       });
 
     return () => {
@@ -264,11 +298,19 @@ export const MyProfile = () => {
     const leftP = summary?.leftPressures;
     const devShort = getSensorShortCode(ticket?.sensorCode || primarySensor?.sensorCode);
     setActiveHeatmapSession({
-      id: `${scanNumberLabel || 'Kết quả đo'} • Thiết bị #${devShort}`,
+      id: `${scanNumberLabel || 'Kết quả đo 1-3-1-1'} • Thiết bị #${devShort}`,
       symmetryPct: summary?.symmetryPct ?? null,
+      archClass: summary?.archClass ?? null,
+      archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+      probHighArch: summary?.probHighArch ?? null,
+      probNormalArch: summary?.probNormalArch ?? null,
+      probFlatFoot: summary?.probFlatFoot ?? null,
+      flatFootScreening: summary?.flatFootScreening ?? null,
+      cadInsoleSpec: summary?.cadInsoleSpec ?? null,
     });
     const steps = [];
-    if (leftP) {
+    const scannedSide = summary?.scanMode === 'left' ? 'left' : 'right';
+    if (scannedSide === 'left' && leftP) {
       steps.push({
         durationMs: 635,
         footSide: 'left',
@@ -279,10 +321,9 @@ export const MyProfile = () => {
         peakPressureP4: leftP.p4,
         peakPressureP5: leftP.p5,
       });
-    }
-    if (rightP) {
+    } else if (rightP) {
       steps.push({
-        durationMs: 630,
+        durationMs: 640,
         footSide: 'right',
         peakPressureP0: rightP.p0,
         peakPressureP1: rightP.p1,
@@ -290,6 +331,13 @@ export const MyProfile = () => {
         peakPressureP3: rightP.p3,
         peakPressureP4: rightP.p4,
         peakPressureP5: rightP.p5,
+        archClass: summary?.archClass ?? null,
+        archIndexPredicted: summary?.archIndexPredicted ?? summary?.archIndex ?? null,
+        probHighArch: summary?.probHighArch ?? null,
+        probNormalArch: summary?.probNormalArch ?? null,
+        probFlatFoot: summary?.probFlatFoot ?? null,
+        flatFootScreening: summary?.flatFootScreening ?? null,
+        cadInsoleSpec: summary?.cadInsoleSpec ?? null,
       });
     }
     setActiveFootsteps(steps);
@@ -297,24 +345,39 @@ export const MyProfile = () => {
   };
 
   const currentResult = activeResultTicket?.resultSummary || {
-    scanMode: 'both',
-    archIndex: 0.28,
-    leftArchIndex: 0.27,
-    rightArchIndex: 0.28,
-    symmetryPct: 93.4,
-    archType: 'Bàn chân bẹt độ II (Flatfoot)',
-    archSupportMm: 18.5,
-    tpuHardness: 'TPU Shore 92A',
-    heelCup: 'PORON® 4mm',
-    peakKpa: 280,
-    steps: 42,
-    pressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
-    leftPressures: { p0: 268, p1: 226, p2: 198, p3: 156, p4: 92, p5: 68 },
-    rightPressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
+    sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
+    scanMode: 'right',
+    archClass: 2,
+    archIndex: 0.304,
+    archIndexPredicted: 0.304,
+    leftArchIndex: null,
+    rightArchIndex: 0.304,
+    symmetryPct: null,
+    archType: 'Bàn chân bẹt (Pes Planus)',
+    archSupportMm: 18.3,
+    tpuHardness: 'Shore 69.6A (Vòm)',
+    heelCup: 'Chén gót 13.2 mm',
+    cadInsoleSpec: {
+      archHeightMm: 18.3,
+      heelWedgeDeg: 5.46,
+      heelCupDepthMm: 13.24,
+      metaDomeMm: 0.07,
+      shoreArchA: 69.6,
+      shoreHeelA: 49.7,
+      shoreForeA: 41.9,
+    },
+    peakKpa: 168.5,
+    steps: 3,
+    pressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
+    leftPressures: { p0: 162.0, p1: 91.0, p2: 19.5, p3: 20.1, p4: 18.8, p5: 49.0 },
+    rightPressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
   };
 
-  const rightPressures = currentResult.rightPressures || currentResult.pressures;
-  const leftPressures = currentResult.leftPressures || null;
+  const activeFootSide = currentResult.scanMode === 'left' ? 'left' : 'right';
+  const activePressures =
+    activeFootSide === 'left'
+      ? currentResult.leftPressures || currentResult.pressures
+      : currentResult.rightPressures || currentResult.pressures;
 
   return (
     <div className="space-y-6">
@@ -576,16 +639,16 @@ export const MyProfile = () => {
           </div>
         </div>
 
-        {/* Right 5 Cols: 2D Dual-Foot Plantar Pressure Map or Promo Card */}
+        {/* Right 5 Cols: 2D Single-Foot Plantar Pressure Map (1-3-1-1) or Promo Card */}
         {primarySensor ? (
           <div className="lg:col-span-5 glass-card rounded-3xl p-6 flex flex-col justify-between">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  Bản Đồ Áp Lực 2 Bàn Chân
+                  Bản Đồ Áp Lực {activeFootSide === 'left' ? 'Chân Trái' : 'Chân Phải'} (1-3-1-1)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  So sánh phân bố 6 vùng cảm biến Trái – Phải
+                  Phân bố 6 vùng cảm biến sơ đồ 1-3-1-1 Tam giác
                 </p>
               </div>
               <button
@@ -603,75 +666,46 @@ export const MyProfile = () => {
               </button>
             </div>
 
-            {leftPressures ? (
-              <div className="my-4 space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col items-center">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
-                      Chân Trái • AI {currentResult.leftArchIndex}
-                    </span>
-                    <div className="w-36 h-60 p-2 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
-                      <ThermalFootMap
-                        pressures={leftPressures}
-                        footSide="left"
-                        className="w-full h-full"
-                        ariaLabel="Bản đồ áp lực bàn chân trái"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-center">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
-                      Chân Phải • AI {currentResult.rightArchIndex}
-                    </span>
-                    <div className="w-36 h-60 p-2 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
-                      <ThermalFootMap
-                        pressures={rightPressures}
-                        footSide="right"
-                        className="w-full h-full"
-                        ariaLabel="Bản đồ áp lực bàn chân phải"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compact Left vs Right peak comparison */}
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  {INLINE_SENSOR_POINTS.map((pt) => {
-                    const lv = leftPressures[pt.id] || 0;
-                    const rv = rightPressures[pt.id] || 0;
-                    const clr = getKpaColor(Math.max(lv, rv));
-                    return (
-                      <div
-                        key={pt.id}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
-                      >
-                        <div className="flex items-center space-x-1.5 truncate">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: clr.fill }}
-                          />
-                          <span className="text-slate-600 font-medium truncate">{pt.label}</span>
-                        </div>
-                        <span className="font-mono font-bold text-slate-900 shrink-0 ml-1">
-                          {lv}/{rv}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="my-4 flex justify-center">
-                <div className="w-44 h-72 p-2.5 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
+            <div className="my-4 space-y-3">
+              <div className="flex flex-col items-center">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                  {activeFootSide === 'left' ? 'Chân Trái' : 'Chân Phải'} • AI {currentResult.archIndex}
+                </span>
+                <div className="w-44 h-68 p-2.5 rounded-2xl bg-gradient-to-b from-teal-50/50 to-slate-50 border border-teal-100 flex items-center justify-center">
                   <ThermalFootMap
-                    pressures={rightPressures}
-                    footSide="right"
+                    pressures={activePressures}
+                    footSide={activeFootSide}
                     className="w-full h-full"
-                    ariaLabel="Bản đồ nhiệt 6 cảm biến áp lực lòng bàn chân"
+                    ariaLabel={`Bản đồ nhiệt 6 cảm biến áp lực ${activeFootSide === 'left' ? 'bàn chân trái' : 'bàn chân phải'}`}
                   />
                 </div>
               </div>
-            )}
+
+              {/* Compact 6-channel peak pressure grid */}
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                {INLINE_SENSOR_POINTS.map((pt) => {
+                  const val = activePressures?.[pt.id] || 0;
+                  const clr = getKpaColor(val);
+                  return (
+                    <div
+                      key={pt.id}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
+                    >
+                      <div className="flex items-center space-x-1.5 truncate">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: clr.fill }}
+                        />
+                        <span className="text-slate-600 font-medium truncate">{pt.label}</span>
+                      </div>
+                      <span className="font-mono font-bold text-slate-900 shrink-0 ml-1 tabular-nums">
+                        {val} kPa
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
               <span>

@@ -15,6 +15,12 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
+
+import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -109,7 +115,7 @@ class PaymentOrderServiceTest {
                 .status("PENDING")
                 .build();
 
-        when(orderRepository.findByOrderCode("TB112233")).thenReturn(Optional.of(order));
+        when(orderRepository.findByOrderCodeForUpdate("TB112233")).thenReturn(Optional.of(order));
         when(orderRepository.save(any(OrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(txRepository.findByOrderCode("TB112233")).thenReturn(Optional.empty());
         when(deviceRepository.existsBySensorCode(anyString())).thenReturn(false);
@@ -203,5 +209,34 @@ class PaymentOrderServiceTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> service.activateDeviceBySerial("CUST-8801", "bad!", "M", null));
+    }
+
+    @Test
+    @DisplayName("Consume scan credit uses Redis distributed lock and rejects concurrent contention")
+    @SuppressWarnings("unchecked")
+    void testConsumeScanCreditRedisLock() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(valueOps);
+
+        PaymentOrderService lockedService = new PaymentOrderService(
+                orderRepository, txRepository, deviceRepository, ledgerRepository, momoSignatureService, redis
+        );
+
+        // Lock acquired -> consumes credit and executes atomic Lua unlock
+        when(valueOps.setIfAbsent(eq("lock:wallet:CUST-8801"), anyString(), any(Duration.class))).thenReturn(true);
+        when(ledgerRepository.sumCreditsByCustomerId("CUST-8801")).thenReturn(3);
+        when(ledgerRepository.save(any(ScanCreditLedgerEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var res = lockedService.consumeScanCredit("CUST-8801", "SN-INS-2026-8801", "SESS-LOCK-1");
+        assertEquals(true, res.get("consumed"));
+        assertEquals(2, res.get("remainingCredits"));
+        verify(redis, times(1)).execute(any(RedisScript.class), eq(List.of("lock:wallet:CUST-8801")), anyString());
+
+        // Contended lock -> rejects with IllegalStateException without touching ledger
+        when(valueOps.setIfAbsent(eq("lock:wallet:CUST-BUSY"), anyString(), any(Duration.class))).thenReturn(false);
+        assertThrows(IllegalStateException.class,
+                () -> lockedService.consumeScanCredit("CUST-BUSY", "SN-INS-2026-8801", "SESS-LOCK-2"));
+        verify(ledgerRepository, never()).sumCreditsByCustomerId("CUST-BUSY");
     }
 }

@@ -1,5 +1,7 @@
 package com.smartinsole.customer.controller;
 
+import com.smartinsole.common.constants.SensorConstants;
+import com.smartinsole.common.dto.CadInsoleSpecDto;
 import com.smartinsole.common.dto.GaitSessionDto;
 import com.smartinsole.customer.entity.CustomerEntity;
 import com.smartinsole.customer.entity.GaitSessionEntity;
@@ -43,6 +45,18 @@ public class SessionController {
     }
 
     private GaitSessionDto toDto(GaitSessionEntity e) {
+        CadInsoleSpecDto cadSpec = null;
+        if (e.getCadArchHeightMm() != null || e.getCadShoreArchA() != null) {
+            cadSpec = CadInsoleSpecDto.builder()
+                    .archHeightMm(e.getCadArchHeightMm())
+                    .heelWedgeDeg(e.getCadHeelWedgeDeg())
+                    .heelCupDepthMm(e.getCadHeelCupDepthMm())
+                    .metaDomeMm(e.getCadMetaDomeMm())
+                    .shoreArchA(e.getCadShoreArchA())
+                    .shoreHeelA(e.getCadShoreHeelA())
+                    .shoreForeA(e.getCadShoreForeA())
+                    .build();
+        }
         return GaitSessionDto.builder()
                 .id(e.getId())
                 .customerId(e.getCustomer().getId())
@@ -54,6 +68,18 @@ public class SessionController {
                 .startTime(e.getStartTime())
                 .endTime(e.getEndTime())
                 .createdAt(e.getCreatedAt())
+                .sensorLayout(e.getSensorLayout() != null ? e.getSensorLayout() : SensorConstants.SENSOR_LAYOUT_NAME)
+                .analysisStatus(e.getAnalysisStatus())
+                .validStepCount(e.getValidStepCount())
+                .archClass(e.getArchClass())
+                .archLabel(e.getArchLabel())
+                .archIndexPredicted(e.getArchIndexPredicted())
+                .probHighArch(e.getProbHighArch())
+                .probNormalArch(e.getProbNormalArch())
+                .probFlatFoot(e.getProbFlatFoot())
+                .flatFootBinaryProb(e.getFlatFootBinaryProb())
+                .flatFootScreening(e.getFlatFootScreening())
+                .cadInsoleSpec(cadSpec)
                 .build();
     }
 
@@ -97,6 +123,8 @@ public class SessionController {
                 .activityType(dto.getActivityType() != null ? dto.getActivityType() : "walking")
                 .stepCount(0)
                 .status(dto.getStatus() != null ? dto.getStatus() : "RECORDING")
+                .sensorLayout(dto.getSensorLayout() != null ? dto.getSensorLayout() : SensorConstants.SENSOR_LAYOUT_NAME)
+                .analysisStatus("PENDING")
                 .notes(dto.getNotes())
                 .startTime(dto.getStartTime() != null ? dto.getStartTime() : LocalDateTime.now())
                 .build();

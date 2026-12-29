@@ -39,11 +39,12 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/health",
-                                "/actuator/**",
+                                "/actuator/health",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
+                        .requestMatchers("/actuator/**").hasRole("ADMIN")
                         // Internal auth verification & registration endpoints are strictly restricted to API Gateway (X-Internal-Service-Key)
                         .requestMatchers("/api/v1/users/auth/**")
                         .hasRole("SERVICE")
@@ -52,7 +53,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/customers", "/api/v1/patients")
                         .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN", "SERVICE")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/customers/**", "/api/v1/patients/**")
-                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN", "SERVICE")
+                        .hasAnyRole("CLINICIAN", "TECHNICIAN", "CUSTOMER", "ADMIN", "SERVICE")
                         .requestMatchers(HttpMethod.GET, "/api/v1/customers", "/api/v1/patients", "/api/v1/sessions")
                         .hasAnyRole("CLINICIAN", "TECHNICIAN", "ADMIN", "SERVICE")
                         .requestMatchers("/api/v1/**").authenticated() // Require JWT or Internal Service Key

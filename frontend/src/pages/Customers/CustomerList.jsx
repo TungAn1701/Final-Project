@@ -355,7 +355,7 @@ export const CustomerList = () => {
         </div>
 
         <div className="text-xs text-slate-500">
-          Khách hàng sau khi mua hoặc kích hoạt thiết bị bằng mã Serial có thể hiệu chuẩn và quét 2 bàn chân không giới hạn.
+          Khách hàng sau khi mua hoặc kích hoạt thiết bị bằng mã Serial có thể hiệu chuẩn và quét bàn chân (Trái / Phải) không giới hạn.
         </div>
       </div>
 

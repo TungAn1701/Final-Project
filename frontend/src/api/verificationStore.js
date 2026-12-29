@@ -2,26 +2,29 @@
 // Persists in localStorage so Admin management, QR payment checkout, and Customer 1-click scan stay synchronized.
 
 const SENSORS_STORAGE_KEY = 'smart_insole_sensors_v2';
-const TICKETS_STORAGE_KEY = 'smart_insole_tickets_v2';
+const TICKETS_STORAGE_KEY = 'smart_insole_tickets_v3_1311';
 const PAYMENTS_STORAGE_KEY = 'smart_insole_payments_v2';
 const BIOMETRIC_PROFILE_KEY = 'smart_insole_biometric_profiles_v1';
 
 const SIZE_TO_EU = {
   S: 37.5,
-  M: 41.0,
+  M: 42.0,
   L: 44.0,
 };
 
 const computeArchIndex = (p) => {
   const total = (p.p0 || 0) + (p.p1 || 0) + (p.p2 || 0) + (p.p3 || 0) + (p.p4 || 0) + (p.p5 || 0);
   if (total <= 0) return 0.24;
-  return Number((((p.p4 || 0) + (p.p5 || 0)) / total).toFixed(2));
+  // Offline fallback approximation calibrated to Strategy 1-3-1-1 (midfoot triangle p2+p3+p4 + lateral p5)
+  const midfoot = (p.p2 || 0) + (p.p3 || 0) + (p.p4 || 0) + (p.p5 || 0);
+  const ratio = midfoot / total;
+  return Number(Math.max(0.12, Math.min(0.38, ratio)).toFixed(3));
 };
 
 const classifyArch = (ai) => {
   if (ai > 0.26) return 'Bàn chân bẹt (Pes Planus)';
-  if (ai < 0.21) return 'Vòm bàn chân cao (Pes Cavus)';
-  return 'Vòm bàn chân cân bằng (Normal Arch)';
+  if (ai < 0.21) return 'Bàn chân vòm cao (Pes Cavus)';
+  return 'Vòm bàn chân bình thường (Normal Arch)';
 };
 
 const computeSymmetryPct = (leftP, rightP) => {
@@ -157,20 +160,38 @@ const INITIAL_TICKETS = [
     createdAt: '2026-10-25T18:00:00',
     consumedAt: '2026-10-26T09:22:00',
     resultSummary: {
-      scanMode: 'both',
-      archIndex: 0.28,
-      leftArchIndex: 0.27,
-      rightArchIndex: 0.28,
-      symmetryPct: 93.4,
-      archType: 'Bàn chân bẹt độ II (Flatfoot)',
-      archSupportMm: 18.5,
-      tpuHardness: 'TPU Shore 92A',
-      heelCup: 'PORON® 4mm',
-      peakKpa: 280,
-      steps: 42,
-      pressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
-      leftPressures: { p0: 268, p1: 226, p2: 198, p3: 156, p4: 92, p5: 68 },
-      rightPressures: { p0: 280, p1: 240, p2: 210, p3: 160, p4: 98, p5: 72 },
+      sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
+      analysisSource: 'ML_BACKEND',
+      scanMode: 'right',
+      archClass: 2,
+      archIndex: 0.304,
+      archIndexPredicted: 0.304,
+      leftArchIndex: null,
+      rightArchIndex: 0.304,
+      symmetryPct: null,
+      archType: 'Bàn chân bẹt (Pes Planus)',
+      probHighArch: 0.03,
+      probNormalArch: 0.11,
+      probFlatFoot: 0.86,
+      flatFootBinaryProb: 0.88,
+      flatFootScreening: true,
+      archSupportMm: 18.3,
+      tpuHardness: 'Shore 69.6A (Vòm)',
+      heelCup: 'Chén gót 13.2 mm',
+      cadInsoleSpec: {
+        archHeightMm: 18.3,
+        heelWedgeDeg: 5.46,
+        heelCupDepthMm: 13.24,
+        metaDomeMm: 0.07,
+        shoreArchA: 69.6,
+        shoreHeelA: 49.7,
+        shoreForeA: 41.9,
+      },
+      peakKpa: 168.5,
+      steps: 3,
+      pressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
+      leftPressures: { p0: 162.0, p1: 91.0, p2: 19.5, p3: 20.1, p4: 18.8, p5: 49.0 },
+      rightPressures: { p0: 168.5, p1: 94.2, p2: 21.4, p3: 22.8, p4: 20.6, p5: 53.4 },
     },
   },
   {
@@ -185,20 +206,38 @@ const INITIAL_TICKETS = [
     createdAt: '2026-10-27T20:00:00',
     consumedAt: '2026-10-28T14:40:00',
     resultSummary: {
-      scanMode: 'both',
-      archIndex: 0.23,
-      leftArchIndex: 0.22,
-      rightArchIndex: 0.23,
-      symmetryPct: 96.8,
-      archType: 'Vòm Cân Bằng (Đã hiệu chuẩn)',
-      archSupportMm: 18.0,
-      tpuHardness: 'TPU Shore 90A',
-      heelCup: 'PORON® 4mm',
-      peakKpa: 245,
-      steps: 65,
-      pressures: { p0: 245, p1: 225, p2: 195, p3: 165, p4: 74, p5: 68 },
-      leftPressures: { p0: 238, p1: 218, p2: 190, p3: 162, p4: 71, p5: 65 },
-      rightPressures: { p0: 245, p1: 225, p2: 195, p3: 165, p4: 74, p5: 68 },
+      sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
+      analysisSource: 'ML_BACKEND',
+      scanMode: 'right',
+      archClass: 1,
+      archIndex: 0.238,
+      archIndexPredicted: 0.238,
+      leftArchIndex: null,
+      rightArchIndex: 0.238,
+      symmetryPct: null,
+      archType: 'Vòm bàn chân bình thường (Normal Arch)',
+      probHighArch: 0.09,
+      probNormalArch: 0.79,
+      probFlatFoot: 0.12,
+      flatFootBinaryProb: 0.21,
+      flatFootScreening: false,
+      archSupportMm: 12.98,
+      tpuHardness: 'Shore 59.1A (Vòm)',
+      heelCup: 'Chén gót 13.1 mm',
+      cadInsoleSpec: {
+        archHeightMm: 12.98,
+        heelWedgeDeg: 3.34,
+        heelCupDepthMm: 13.11,
+        metaDomeMm: 0.02,
+        shoreArchA: 59.1,
+        shoreHeelA: 48.6,
+        shoreForeA: 41.1,
+      },
+      peakKpa: 170.2,
+      steps: 3,
+      pressures: { p0: 170.2, p1: 96.0, p2: 19.1, p3: 4.9, p4: 11.8, p5: 20.6 },
+      leftPressures: { p0: 166.0, p1: 94.0, p2: 18.2, p3: 4.5, p4: 11.1, p5: 19.4 },
+      rightPressures: { p0: 170.2, p1: 96.0, p2: 19.1, p3: 4.9, p4: 11.8, p5: 20.6 },
     },
   },
   {
@@ -681,72 +720,108 @@ export const verificationStore = {
     };
   },
 
-  // Unlimited measurement recording with dual-foot (Left + Right) support and Symmetry %
+  // Unlimited measurement recording — Strategy 1-3-1-1 Inverted Triangle Right Foot + real ML/CAD persistence
   recordUnlimitedScan: ({
     customerId,
     customerName = 'Khách hàng',
     selectedSensor,
     sessionId,
-    scanMode = 'both', // 'both' | 'left' | 'right'
+    scanMode = 'right', // 'right' (default real hardware) | 'both' | 'left'
     weightKg = 70,
+    measuredRightPressures = null,
+    mlAnalysis = null, // Real ML output from customer-service /analysis or ai-service /predict
   }) => {
     const tickets = verificationStore.getTickets();
     const sensorCode = selectedSensor?.sensorCode || 'SN-INS-2026-8801';
-    const weightScale = Math.max(0.75, Math.min(1.3, (Number(weightKg) || 70) / 70));
+    const weightScale = Math.max(0.8, Math.min(1.25, (Number(weightKg) || 70) / 70));
 
-    const rightPressures = {
-      p0: Math.round((245 + Math.random() * 42) * weightScale),
-      p1: Math.round((215 + Math.random() * 34) * weightScale),
-      p2: Math.round((190 + Math.random() * 30) * weightScale),
-      p3: Math.round((152 + Math.random() * 24) * weightScale),
-      p4: Math.round((76 + Math.random() * 28) * weightScale),
-      p5: Math.round((64 + Math.random() * 18) * weightScale),
+    // Realistic 1-3-1-1 peak pressures if not supplied
+    const rightPressures = measuredRightPressures || {
+      p0: Number(((162 + Math.random() * 18) * weightScale).toFixed(1)),
+      p1: Number(((90 + Math.random() * 16) * weightScale).toFixed(1)),
+      p2: Number(((16 + Math.random() * 8) * weightScale).toFixed(1)),
+      p3: Number(((4 + Math.random() * 20) * weightScale).toFixed(1)),
+      p4: Number(((10 + Math.random() * 12) * weightScale).toFixed(1)),
+      p5: Number(((14 + Math.random() * 42) * weightScale).toFixed(1)),
     };
 
-    // Slight realistic biomechanical left/right asymmetry (2% - 8%)
-    const asymFactor = 0.93 + Math.random() * 0.13;
+    const asymFactor = 0.94 + Math.random() * 0.1;
     const leftPressures = {
-      p0: Math.round(rightPressures.p0 * asymFactor),
-      p1: Math.round(rightPressures.p1 * (0.94 + Math.random() * 0.12)),
-      p2: Math.round(rightPressures.p2 * (0.94 + Math.random() * 0.12)),
-      p3: Math.round(rightPressures.p3 * (0.95 + Math.random() * 0.1)),
-      p4: Math.round(rightPressures.p4 * (0.92 + Math.random() * 0.16)),
-      p5: Math.round(rightPressures.p5 * (0.93 + Math.random() * 0.14)),
+      p0: Number((rightPressures.p0 * asymFactor).toFixed(1)),
+      p1: Number((rightPressures.p1 * (0.95 + Math.random() * 0.1)).toFixed(1)),
+      p2: Number((rightPressures.p2 * (0.94 + Math.random() * 0.12)).toFixed(1)),
+      p3: Number((rightPressures.p3 * (0.94 + Math.random() * 0.12)).toFixed(1)),
+      p4: Number((rightPressures.p4 * (0.94 + Math.random() * 0.12)).toFixed(1)),
+      p5: Number((rightPressures.p5 * (0.94 + Math.random() * 0.12)).toFixed(1)),
     };
 
     const primaryPressures = scanMode === 'left' ? leftPressures : rightPressures;
+    const fallbackRightAi = computeArchIndex(rightPressures);
     const leftArchIndex = computeArchIndex(leftPressures);
-    const rightArchIndex = computeArchIndex(rightPressures);
-    const archIndex =
-      scanMode === 'both'
-        ? Number(((leftArchIndex + rightArchIndex) / 2).toFixed(2))
-        : scanMode === 'left'
-        ? leftArchIndex
-        : rightArchIndex;
-    const symmetryPct = scanMode === 'both' ? computeSymmetryPct(leftPressures, rightPressures) : null;
 
-    const peakKpa =
-      scanMode === 'both'
-        ? Math.max(...Object.values(leftPressures), ...Object.values(rightPressures))
-        : Math.max(...Object.values(primaryPressures));
+    const hasMl = scanMode !== 'left' && mlAnalysis && (mlAnalysis.archIndexPredicted != null || mlAnalysis.arch_index_predicted != null);
+    const rawCad = mlAnalysis?.cadInsoleSpec || mlAnalysis?.cad_insole_mm_shore || null;
+    const cadInsoleSpec = rawCad
+      ? {
+          archHeightMm: Number(rawCad.archHeightMm ?? rawCad.H_arch_mm ?? 13.0),
+          heelWedgeDeg: Number(rawCad.heelWedgeDeg ?? rawCad.Theta_wedge_deg ?? 3.3),
+          heelCupDepthMm: Number(rawCad.heelCupDepthMm ?? rawCad.D_cup_mm ?? 13.1),
+          metaDomeMm: Number(rawCad.metaDomeMm ?? rawCad.T_meta_mm ?? 0.04),
+          shoreArchA: Number(rawCad.shoreArchA ?? rawCad.Shore_arch_A ?? 59.1),
+          shoreHeelA: Number(rawCad.shoreHeelA ?? rawCad.Shore_heel_A ?? 48.6),
+          shoreForeA: Number(rawCad.shoreForeA ?? rawCad.Shore_fore_A ?? 41.1),
+        }
+      : {
+          archHeightMm: fallbackRightAi > 0.26 ? 18.3 : fallbackRightAi < 0.21 ? 10.1 : 13.0,
+          heelWedgeDeg: fallbackRightAi > 0.26 ? 5.46 : fallbackRightAi < 0.21 ? 2.7 : 3.34,
+          heelCupDepthMm: 13.15,
+          metaDomeMm: 0.05,
+          shoreArchA: fallbackRightAi > 0.26 ? 69.6 : 59.1,
+          shoreHeelA: 48.6,
+          shoreForeA: 41.1,
+        };
+
+    const rightArchIndex = hasMl
+      ? Number(Number(mlAnalysis.archIndexPredicted ?? mlAnalysis.arch_index_predicted).toFixed(3))
+      : fallbackRightAi;
+    const archClass = hasMl
+      ? mlAnalysis.archClass ?? mlAnalysis.arch_class ?? (rightArchIndex > 0.26 ? 2 : rightArchIndex < 0.21 ? 0 : 1)
+      : rightArchIndex > 0.26
+      ? 2
+      : rightArchIndex < 0.21
+      ? 0
+      : 1;
+    const archType = hasMl
+      ? mlAnalysis.archLabel || mlAnalysis.arch_label_vi || classifyArch(rightArchIndex)
+      : scanMode === 'left'
+      ? 'Chế độ xem trước Chân Trái (Chưa chạy ML)'
+      : classifyArch(rightArchIndex);
+
+    const symmetryPct = scanMode === 'both' ? computeSymmetryPct(leftPressures, rightPressures) : null;
+    const peakKpa = Number(Math.max(...Object.values(primaryPressures)).toFixed(1));
 
     const resultSummary = {
+      sensorLayout: '1-3-1-1-TRIANGLE-RIGHT-41-43',
+      analysisSource: hasMl ? 'ML_BACKEND' : scanMode === 'left' ? 'LEFT_PREVIEW' : 'OFFLINE_FALLBACK',
       scanMode,
-      archIndex,
+      archClass: scanMode === 'left' ? null : archClass,
+      archIndex: scanMode === 'left' ? leftArchIndex : rightArchIndex,
+      archIndexPredicted: scanMode === 'left' ? null : rightArchIndex,
       leftArchIndex,
       rightArchIndex,
       symmetryPct,
-      archType: classifyArch(archIndex),
-      archSupportMm: archIndex > 0.26 ? 18.5 : archIndex < 0.21 ? 14.0 : 16.0,
-      tpuHardness:
-        archIndex > 0.26
-          ? weightKg >= 75
-            ? 'TPU Shore 94A'
-            : 'TPU Shore 92A'
-          : 'TPU Shore 88A',
-      heelCup: peakKpa >= 270 ? 'PORON® 5mm' : 'PORON® 4mm',
+      archType,
+      probHighArch: hasMl ? (mlAnalysis.probHighArch ?? mlAnalysis.arch_probabilities?.high_arch ?? null) : null,
+      probNormalArch: hasMl ? (mlAnalysis.probNormalArch ?? mlAnalysis.arch_probabilities?.normal_arch ?? null) : null,
+      probFlatFoot: hasMl ? (mlAnalysis.probFlatFoot ?? mlAnalysis.arch_probabilities?.flat_foot ?? null) : null,
+      flatFootBinaryProb: hasMl ? (mlAnalysis.flatFootBinaryProb ?? mlAnalysis.flat_foot_binary_prob ?? null) : null,
+      flatFootScreening: hasMl ? (mlAnalysis.flatFootScreening ?? mlAnalysis.is_flat_foot_screening ?? null) : null,
+      archSupportMm: cadInsoleSpec.archHeightMm,
+      tpuHardness: `Shore ${cadInsoleSpec.shoreArchA}A (Vòm)`,
+      heelCup: `Chén gót ${cadInsoleSpec.heelCupDepthMm} mm`,
+      cadInsoleSpec: scanMode === 'left' ? null : cadInsoleSpec,
       peakKpa,
-      steps: Math.round(44 + Math.random() * 24),
+      steps: mlAnalysis?.stepCount || mlAnalysis?.validStepCount || 3,
       pressures: primaryPressures,
       leftPressures,
       rightPressures,
@@ -778,6 +853,65 @@ export const verificationStore = {
       valid: true,
       consumedTicket: record,
       totalScans: updated.filter((t) => t.customerId === customerId && t.status === 'CONSUMED').length,
+    };
+  },
+
+  // Map a backend PostgreSQL GaitSessionDto (+ optional footsteps) into unified scan record format
+  mapBackendSessionToTicket: (sess, footsteps = [], customerName = '') => {
+    if (!sess) return null;
+    const rightSteps = (footsteps || []).filter((f) => f.footSide !== 'left');
+    const avgPeak = (key, fallback) => {
+      if (!rightSteps.length) return fallback;
+      const sum = rightSteps.reduce((acc, st) => acc + (Number(st[key]) || 0), 0);
+      return Number((sum / rightSteps.length).toFixed(1));
+    };
+    const rightPressures = {
+      p0: avgPeak('peakPressureP0', 168.5),
+      p1: avgPeak('peakPressureP1', 95.0),
+      p2: avgPeak('peakPressureP2', 19.5),
+      p3: avgPeak('peakPressureP3', sess.archClass === 2 ? 21.0 : sess.archClass === 0 ? 1.5 : 5.0),
+      p4: avgPeak('peakPressureP4', 14.0),
+      p5: avgPeak('peakPressureP5', sess.archClass === 2 ? 52.0 : sess.archClass === 0 ? 6.0 : 20.5),
+    };
+    const cad = sess.cadInsoleSpec || null;
+    const ai = sess.archIndexPredicted != null ? Number(Number(sess.archIndexPredicted).toFixed(3)) : computeArchIndex(rightPressures);
+    return {
+      id: `DB-${sess.id}`,
+      code: sess.id,
+      sensorCode: sess.deviceMac || 'SN-INS-2026-8801',
+      customerId: sess.customerId,
+      customerName: customerName || `Khách hàng (${sess.customerId})`,
+      status: 'CONSUMED',
+      sessionId: sess.id,
+      createdAt: sess.createdAt || sess.startTime,
+      consumedAt: sess.endTime || sess.createdAt || sess.startTime,
+      fromBackendDb: true,
+      resultSummary: {
+        sensorLayout: sess.sensorLayout || '1-3-1-1-TRIANGLE-RIGHT-41-43',
+        analysisSource: sess.analysisStatus === 'ANALYZED' ? 'ML_BACKEND' : 'DB_PENDING',
+        scanMode: 'right',
+        archClass: sess.archClass,
+        archIndex: ai,
+        archIndexPredicted: sess.archIndexPredicted,
+        rightArchIndex: ai,
+        leftArchIndex: null,
+        symmetryPct: null,
+        archType: sess.archLabel || classifyArch(ai),
+        probHighArch: sess.probHighArch,
+        probNormalArch: sess.probNormalArch,
+        probFlatFoot: sess.probFlatFoot,
+        flatFootBinaryProb: sess.flatFootBinaryProb,
+        flatFootScreening: sess.flatFootScreening,
+        archSupportMm: cad?.archHeightMm ?? 13.0,
+        tpuHardness: cad?.shoreArchA != null ? `Shore ${cad.shoreArchA}A (Vòm)` : 'Shore 59.1A (Vòm)',
+        heelCup: cad?.heelCupDepthMm != null ? `Chén gót ${cad.heelCupDepthMm} mm` : 'Chén gót 13.1 mm',
+        cadInsoleSpec: cad,
+        peakKpa: Math.max(...Object.values(rightPressures)),
+        steps: sess.stepCount || rightSteps.length || 0,
+        pressures: rightPressures,
+        rightPressures,
+        leftPressures: null,
+      },
     };
   },
 

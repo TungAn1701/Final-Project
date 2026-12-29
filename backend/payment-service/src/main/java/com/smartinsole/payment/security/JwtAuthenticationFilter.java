@@ -21,7 +21,7 @@ import java.util.Collections;
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
-    private static final String REDIS_BLACKLIST_PREFIX = "insole:jwt:blacklist:";
+    public static final String REDIS_BLACKLIST_PREFIX = "auth:blacklist:";
 
     private final JwtProvider jwtProvider;
     private final StringRedisTemplate redisTemplate;

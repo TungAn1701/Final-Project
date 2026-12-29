@@ -219,23 +219,44 @@ export const Login = () => {
 
               <div className="my-2 flex items-center justify-between gap-3">
                 <svg
-                  viewBox="0 0 120 200"
+                  viewBox="0 0 200 360"
                   className="w-24 h-36 shrink-0"
                   role="img"
-                  aria-label="Mô phỏng 6 điểm cảm biến áp lực bàn chân"
+                  aria-label="Mô phỏng 6 điểm cảm biến áp lực bàn chân sơ đồ 1-3-1-1 Tam giác"
                 >
                   <path
-                    d="M 60 12 C 80 12, 92 28, 92 52 C 92 74, 88 94, 86 112 C 84 134, 81 152, 77 168 C 74 184, 68 192, 60 192 C 52 192, 46 184, 43 168 C 40 148, 35 126, 37 104 C 38 80, 32 54, 41 28 C 46 16, 54 12, 60 12 Z"
+                    d="M 94 18 C 122 18, 146 38, 152 72 C 158 106, 156 140, 150 176 C 145 212, 141 250, 134 286 C 128 320, 117 342, 99 342 C 81 342, 69 322, 64 290 C 59 258, 64 226, 62 192 C 60 160, 48 134, 48 104 C 48 64, 65 18, 94 18 Z"
                     fill="#FFFFFF"
                     stroke="#94A3B8"
-                    strokeWidth="2"
+                    strokeWidth="3.2"
                   />
-                  <circle cx="59" cy="44" r="10" fill="#F59E0B" />
-                  <circle cx="42" cy="78" r="9" fill="#10B981" />
-                  <circle cx="78" cy="82" r="9" fill="#0EA5E9" />
-                  <circle cx="43" cy="122" r="8.5" fill="#10B981" />
-                  <circle cx="77" cy="122" r="8.5" fill="#0EA5E9" />
-                  <circle cx="60" cy="168" r="12" fill="#F43F5E" />
+                  {/* Sơ đồ 1-3-1-1 Tam giác (p2-p3-p4 tam giác vòm + p5 rìa ngoài) */}
+                  <polygon
+                    points="75,162 104,206 75,248"
+                    fill="rgba(16,185,129,0.12)"
+                    stroke="#0D9488"
+                    strokeWidth="2"
+                    strokeDasharray="4 3"
+                  />
+                  <line
+                    x1="104"
+                    y1="206"
+                    x2="136"
+                    y2="206"
+                    stroke="#0D9488"
+                    strokeWidth="1.8"
+                    strokeDasharray="3 3"
+                  />
+                  {/* p1: MT1 vuông RP-S40-ST */}
+                  <rect x="54" y="90" width="36" height="36" rx="6" fill="#F59E0B" />
+                  {/* p2, p3, p4: cụm 3 cảm biến vòm tròn RP-C18.4-ST */}
+                  <circle cx="75" cy="162" r="13" fill="#10B981" />
+                  <circle cx="104" cy="206" r="13" fill="#10B981" />
+                  <circle cx="75" cy="248" r="13" fill="#10B981" />
+                  {/* p5: Rìa ngoài tròn RP-C18.4-ST */}
+                  <circle cx="136" cy="206" r="13" fill="#0EA5E9" />
+                  {/* p0: Gót chân vuông RP-S40-ST */}
+                  <rect x="81" y="279" width="38" height="38" rx="6" fill="#F43F5E" />
                 </svg>
 
                 <div className="flex-1 space-y-1.5 text-[11px]">

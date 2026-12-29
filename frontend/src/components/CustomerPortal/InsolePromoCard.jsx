@@ -20,7 +20,7 @@ export const InsolePromoCard = ({ onBuyDevice }) => {
     {
       icon: CheckCircle2,
       title: 'Đo không giới hạn trọn đời thiết bị',
-      desc: 'Mua phần cứng 1 lần — quét 2 bàn chân, hiệu chuẩn và lưu lịch sử hoàn toàn miễn phí.',
+      desc: 'Mua phần cứng 1 lần — quét bàn chân (Trái / Phải), hiệu chuẩn và lưu lịch sử hoàn toàn miễn phí.',
     },
   ];
 

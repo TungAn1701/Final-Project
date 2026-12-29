@@ -13,9 +13,15 @@ export const sessionApi = {
     return response.data;
   },
 
-  // Get specific session details
+  // Get specific session details (includes aggregated 1-3-1-1 ML & 7 CAD specs)
   getSessionById: async (sessionId) => {
     const response = await axiosClient.get(`/sessions/${sessionId}`);
+    return response.data;
+  },
+
+  // Get aggregated ML analysis summary + footsteps for a session
+  getSessionAnalysis: async (sessionId) => {
+    const response = await axiosClient.get(`/sessions/${sessionId}/analysis`);
     return response.data;
   },
 

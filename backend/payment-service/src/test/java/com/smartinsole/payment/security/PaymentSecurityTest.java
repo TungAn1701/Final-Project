@@ -64,7 +64,7 @@ class PaymentSecurityTest {
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, redis);
 
         String token = issueToken("patient_le", "CUSTOMER", "CUST-8801");
-        when(redis.hasKey("insole:jwt:blacklist:" + token)).thenReturn(true);
+        when(redis.hasKey("auth:blacklist:" + token)).thenReturn(true);
 
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("Authorization", "Bearer " + token);
